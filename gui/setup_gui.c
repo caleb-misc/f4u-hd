@@ -203,6 +203,8 @@ static char *read_file_text(const wchar_t *p) {
 }
 
 /* ---- WinHTTP ---- */
+/* Where the files are downloaded from when neither /source: nor download_url.txt says otherwise: the newest release of the public repository. */
+#define DEFAULT_SOURCE L"https://github.com/caleb-misc/f4u-hd/releases/latest/download"
 static HINTERNET h_session = NULL;
 /* Test mode for a PRIVATE GitHub release (source github://<owner>/<repo>/<tag>, token in the environment variable F4U_HD_TOKEN, never stored): asset names are looked up through the API
  * and downloaded from api.github.com with the token; the redirect to the storage server is followed by hand WITHOUT the token. A public release needs none of this. */
@@ -262,7 +264,8 @@ static int http_open(const wchar_t *url, ULONGLONG from, HINTERNET *hc, HINTERNE
 static char *http_text(const wchar_t *url) {
     HINTERNET c, r;
     DWORD st;
-    if (!http_open(url, 0, &c, &r, &st) || st != 200) return NULL;
+    if (!http_open(url, 0, &c, &r, &st)) { logline(L"HTTP: cannot connect (error %lu): %ls", GetLastError(), url); return NULL; }
+    if (st != 200) { logline(L"HTTP: answer %lu: %ls", st, url); WinHttpCloseHandle(r); WinHttpCloseHandle(c); return NULL; }
     char *b = (char *)malloc(1 << 20);
     size_t n = 0;
     DWORD got;
@@ -278,7 +281,8 @@ static void gh_load(void) {
     if (gh_loaded) return;
     gh_loaded = 1;
     wchar_t o[100] = L"", r[100] = L"", tag[100] = L"", u[400];
-    if (swscanf(baseurl + 9, L"%99[^/]/%99[^/]/%99ls", o, r, tag) != 3) return;
+    if (swscanf(baseurl + 9, L"%99l[^/]/%99l[^/]/%99ls", o, r, tag) != 3) { logline(L"github:// address not understood: %ls", baseurl); return; }
+    if (!gh_token[0]) logline(L"No token in F4U_HD_TOKEN (needed for a private release).");
     swprintf(u, 400, L"https://api.github.com/repos/%ls/%ls/releases/tags/%ls", o, r, tag);
     char *j = http_text(u);
     if (!j) return;
@@ -1380,6 +1384,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
             free(t);
         }
     }
+    if (!baseurl[0]) wcscpy(baseurl, DEFAULT_SOURCE);   /* a lone exe from the download page: no download_url.txt next to it */
     size_t bl = wcslen(baseurl);
     while (bl && baseurl[bl - 1] == L'/') baseurl[--bl] = 0;
     GetEnvironmentVariableA("F4U_HD_TOKEN", gh_token, sizeof gh_token);   /* only for the private test release (see http_open); never written anywhere */
