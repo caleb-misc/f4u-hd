@@ -7,6 +7,10 @@ AI-upscaled picture layer for the OEM original client of Fantasy for You, as an 
 - The add-on is two things in the game folder: `winmm.dll` (a drawing hook) and the folder `f4u_hd` (AI-upscaled pictures). The client is not modified; the installer's Remove button deletes both and restores any `winmm.dll` it had to keep.
 - It does not connect to any game server, does not touch network packets and does not speed the client up. It contains no original game files.
 
+## Screenshot of the installer (Traditional Chinese) / 安裝程式畫面（繁體中文）
+
+![F4U AI HD installer](docs/screenshot_zh-TW.png)
+
 ## License and use
 
 - The **source code** in this repository (installer, asset builder) is under the MIT License (`LICENSE`).
