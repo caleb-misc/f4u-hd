@@ -10,7 +10,7 @@ AI-upscaled picture layer for the OEM original client of Fantasy for You, as an 
 ## License and use
 
 - The **source code** in this repository (installer, asset builder) is under the MIT License (`LICENSE`).
-- The **AI-upscaled pictures** (the `F4U_HD_x*` release data) are derivatives of the game's own pictures. They are **not** covered by the MIT License. They are provided for academic reference and personal use with the game you already have only, and must **not** be sold or used for any commercial purpose. The author also asks that this project as a whole not be sold. The game itself and its pictures belong to their owners.
+- The **AI-upscaled pictures** (the `F4U_HD_x*` release data and the pictures in `gui/preview_emb/`) are derivatives of the game's own pictures. They are **not** covered by the MIT License. They are provided for academic reference and personal use with the game you already have only, and must **not** be sold or used for any commercial purpose. The author also asks that this project as a whole not be sold. The game itself and its pictures belong to their owners.
 
 ## Antivirus warnings
 
@@ -22,14 +22,14 @@ AI-upscaled picture layer for the OEM original client of Fantasy for You, as an 
 
 ## Files
 
-- `gui/` : source of the installer (`setup_gui.c`, `lzmadec.h` = a small LZMA decoder written from the public specification, `setup_gui.rc` = icon and version information, `make_icon.py`, `build_gui.sh`).
+- `gui/` : source of the installer (`setup_gui.c`, `lzmadec.h` = a small LZMA decoder written from the public specification, `setup_gui.rc` = icon and version information, `f4uhd_ico01.ico`, `preview_emb/` = the before / after pictures built into the installer, `build_gui.sh`).
 - `make_assets.py` : makes the download volumes of a scale (many independent LZMA streams cut into volumes below 2 GiB, SHA-256 per volume).
 - Release assets: `F4U_HD_Setup.exe`, and per scale `manifest_x<N>.json`, `assets_x<N>.json`, `F4U_HD_x<N>_<version>.lzma.NNN`.
 
 ## 授權與用途
 
 - 本儲存庫的**原始碼**（安裝程式、壓縮檔產生程式）採用 MIT 授權（見 `LICENSE`）。
-- **AI 放大圖片**（Release 裡的 `F4U_HD_x*` 資料）是遊戲原圖的衍生品，**不**適用 MIT 授權，僅供學術參考，以及搭配你自己已有的遊戲個人使用，**不得販售，也不得作任何商業用途**。作者也請求不要把整個專案拿去販售。遊戲本身和它的圖片屬於原權利人。
+- **AI 放大圖片**（Release 裡的 `F4U_HD_x*` 資料，以及 `gui/preview_emb/` 裡的對照圖）是遊戲原圖的衍生品，**不**適用 MIT 授權，僅供學術參考，以及搭配你自己已有的遊戲個人使用，**不得販售，也不得作任何商業用途**。作者也請求不要把整個專案拿去販售。遊戲本身和它的圖片屬於原權利人。
 
 ## 說明
 

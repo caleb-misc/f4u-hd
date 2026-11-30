@@ -1,4 +1,4 @@
-1 ICON "f4uhd.ico"
+1 ICON "f4uhd_ico01.ico"
 
 1 VERSIONINFO
 FILEVERSION 0,43,1,0
@@ -25,3 +25,21 @@ BEGIN
     VALUE "Translation", 0x409, 1200
   END
 END
+
+/* the before / after pictures of the preview window: even id = original, odd id = AI upscaled (order as in pretty() of setup_gui.c) */
+200 RCDATA "preview_emb/dragon_be4.png"
+201 RCDATA "preview_emb/dragon_after.jpg"
+202 RCDATA "preview_emb/snake_be4.png"
+203 RCDATA "preview_emb/snake_after.jpg"
+204 RCDATA "preview_emb/river_be4.png"
+205 RCDATA "preview_emb/river_after.jpg"
+206 RCDATA "preview_emb/magic1_be4.jpg"
+207 RCDATA "preview_emb/magic1_after.png"
+208 RCDATA "preview_emb/magic2_be4.png"
+209 RCDATA "preview_emb/magic2_after.jpg"
+210 RCDATA "preview_emb/magic3_be4.png"
+211 RCDATA "preview_emb/magic3_after.jpg"
+212 RCDATA "preview_emb/magic4_be4.png"
+213 RCDATA "preview_emb/magic4_after.jpg"
+214 RCDATA "preview_emb/magic5_be4.png"
+215 RCDATA "preview_emb/magic5_after.jpg"

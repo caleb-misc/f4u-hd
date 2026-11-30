@@ -29,7 +29,7 @@
 #include <ctype.h>
 #include "lzmadec.h"
 
-enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID_BAR, ID_LOG, ID_SCREEN, ID_HOW, ID_RA, ID_RB, ID_RC, ID_LANG, ID_PREVIEW, ID_SUPPORT, ID_CHECK };
+enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID_BAR, ID_LOG, ID_SCREEN, ID_HOW, ID_RA, ID_RB, ID_RC, ID_LANG, ID_PREVIEW, ID_SUPPORT, ID_CHECK, ID_ABOUT };
 #define WM_LOGLINE (WM_APP + 1)
 #define WM_PROGRESS (WM_APP + 2)
 #define WM_DONE (WM_APP + 3)
@@ -51,8 +51,9 @@ static const double SIZE_GB[3] = { 5.4, 9.6, 21.7 };
 
 static HWND hMain, hPath, hBrowse, hInstall, hRemove, hVerify, hStatus, hBar, hLog, hScreen, hRadio[3], hLang, hPreview, hSupport, hStep2, hRec, hStep3, hCheck;
 static HFONT hFont;
+static HWND hAbout, hAboutWin, hAboutEdit;   /* the "what is this" button, its window and the text box in it */
 static int scr_mon = 0, scr_mons = 1, user_picked = 0, force_pick = 0;   /* monitor number (DISPLAYn), number of monitors, the player chose a scale by hand, /scale: given */
-static int open_prev = 0, zh = 1, scale = 0, nitems = 0, busy = 0, auto_action = 0, auto_quit = 0, exit_code = 0, recommended = 0, remote = 0;
+static int open_abt = 0, open_prev = 0, zh = 1, scale = 0, nitems = 0, busy = 0, auto_action = 0, auto_quit = 0, exit_code = 0, recommended = 0, remote = 0;
 static wchar_t pkg[MAX_PATH], srcdir[MAX_PATH], gamedir[MAX_PATH], baseurl[512];
 static Item items[MAXFILES];
 static ULONGLONG totalbytes = 0;
@@ -980,6 +981,7 @@ static int (WINAPI *p_FromHDC)(HDC, void **);
 static int (WINAPI *p_DelGraphics)(void *);
 static int (WINAPI *p_SetInterp)(void *, int);
 static int (WINAPI *p_DrawRect)(void *, void *, int, int, int, int);
+static int (WINAPI *p_FromStream)(IStream *, void **);
 
 static int gdip_ready(void) {
     if (h_gdip) return p_Startup != NULL;
@@ -994,6 +996,7 @@ static int gdip_ready(void) {
     *(FARPROC *)&p_DelGraphics = GetProcAddress(h_gdip, "GdipDeleteGraphics");
     *(FARPROC *)&p_SetInterp = GetProcAddress(h_gdip, "GdipSetInterpolationMode");
     *(FARPROC *)&p_DrawRect = GetProcAddress(h_gdip, "GdipDrawImageRectI");
+    *(FARPROC *)&p_FromStream = GetProcAddress(h_gdip, "GdipLoadImageFromStream");   /* the pictures built into this program (resources) */
     if (!p_Startup || !p_LoadImage || !p_Dispose || !p_GetW || !p_GetH || !p_FromHDC || !p_DelGraphics || !p_DrawRect) { p_Startup = NULL; return 0; }
     GdipStartupInput in = { 1, NULL, FALSE, FALSE };
     if (p_Startup(&gdip_token, &in, NULL) != 0) { p_Startup = NULL; return 0; }
@@ -1001,10 +1004,30 @@ static int gdip_ready(void) {
 }
 
 #define MAXPREV 40
-typedef struct { wchar_t name[80]; wchar_t before[MAX_PATH], after[MAX_PATH]; } Pair;
+typedef struct { wchar_t name[80]; wchar_t before[MAX_PATH], after[MAX_PATH]; int rb, ra; } Pair;   /* rb / ra: resource ids of the built-in pictures (0 = use the files) */
 static Pair pairs[MAXPREV];
 static int npairs = 0, pidx = 0, pafter = 1;
 static void *pimg = NULL;
+static IStream *pstream = NULL;   /* keeps the memory of a built-in picture alive while GDI+ uses it */
+
+static const wchar_t *const PREV_NAMES[8] = { L"dragon", L"snake", L"river", L"magic1", L"magic2", L"magic3", L"magic4", L"magic5" };   /* resource id 200 + 2 * i = original, +1 = AI */
+static int load_resource_image(int id, void **img) {
+    HRSRC r = FindResourceW(NULL, MAKEINTRESOURCEW(id), (LPCWSTR)RT_RCDATA);
+    if (!r) return 0;
+    HGLOBAL g = LoadResource(NULL, r);
+    DWORD n = SizeofResource(NULL, r);
+    const void *p = g ? LockResource(g) : NULL;
+    if (!p || !n || !p_FromStream) return 0;
+    HGLOBAL m = GlobalAlloc(GMEM_MOVEABLE, n);
+    if (!m) return 0;
+    memcpy(GlobalLock(m), p, n);
+    GlobalUnlock(m);
+    IStream *s = NULL;
+    if (CreateStreamOnHGlobal(m, TRUE, &s) != S_OK) { GlobalFree(m); return 0; }
+    if (p_FromStream(s, img) != 0) { s->lpVtbl->Release(s); *img = NULL; return 0; }
+    pstream = s;
+    return 1;
+}
 static HWND hPrev, hPrevCap, hPrevBtn[4];
 
 static const wchar_t *pretty(const wchar_t *n) {
@@ -1018,9 +1041,18 @@ static const wchar_t *pretty(const wchar_t *n) {
 
 static void scan_preview(void) {
     wchar_t pat[MAX_PATH], dir[MAX_PATH];
+    npairs = 0;
+    for (int i = 0; i < 8; i++) {   /* the pictures built into this program come first: no folder is needed next to it */
+        if (!FindResourceW(NULL, MAKEINTRESOURCEW(200 + 2 * i), (LPCWSTR)RT_RCDATA) || !FindResourceW(NULL, MAKEINTRESOURCEW(201 + 2 * i), (LPCWSTR)RT_RCDATA)) continue;
+        Pair *pr = &pairs[npairs++];
+        memset(pr, 0, sizeof *pr);
+        wcsncpy(pr->name, PREV_NAMES[i], 79);
+        pr->rb = 200 + 2 * i;
+        pr->ra = 201 + 2 * i;
+    }
+    if (npairs) return;
     join(dir, pkg, L"preview");
     join(pat, dir, L"*_be4.png");
-    npairs = 0;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -1042,7 +1074,12 @@ static void scan_preview(void) {
 
 static void preview_show(void) {
     if (pimg) { p_Dispose(pimg); pimg = NULL; }
-    if (npairs) p_LoadImage(pafter ? pairs[pidx].after : pairs[pidx].before, &pimg);
+    if (pstream) { pstream->lpVtbl->Release(pstream); pstream = NULL; }
+    if (npairs) {
+        int id = pafter ? pairs[pidx].ra : pairs[pidx].rb;
+        if (id) load_resource_image(id, &pimg);
+        else p_LoadImage(pafter ? pairs[pidx].after : pairs[pidx].before, &pimg);
+    }
     wchar_t c[300];
     swprintf(c, 300, L"%ls　　%ls　（%d / %d）", pretty(pairs[pidx].name), pafter ? T(L"【AI 放大 HD】", L"[AI upscaled HD]") : T(L"【原圖】", L"[Original]"), pidx + 1, npairs);
     SetWindowTextW(hPrevCap, c);
@@ -1231,8 +1268,151 @@ static void screen_changed(void) {
     update_status();
 }
 
+/* ---- "What is this?": a plain explanation window with a diagram (drawn with GDI, arrows) and text ---- */
+static void ab_text(HDC dc, int x, int y, int w, int h, const wchar_t *t, int center) {   /* logical (96 dpi) coordinates; vertically centred */
+    RECT r = { S(x), S(y), S(x + w), S(y + h) }, m = r;
+    UINT fl = DT_WORDBREAK | DT_NOPREFIX | (center ? DT_CENTER : 0);
+    DrawTextW(dc, t, -1, &m, fl | DT_CALCRECT);
+    r.top += (r.bottom - r.top - (m.bottom - m.top)) / 2;
+    DrawTextW(dc, t, -1, &r, fl);
+}
+static void ab_box(HDC dc, int x, int y, int w, int h, COLORREF fill, const wchar_t *t, int dashed) {
+    HBRUSH b = dashed ? (HBRUSH)GetStockObject(NULL_BRUSH) : CreateSolidBrush(fill);
+    HPEN p = CreatePen(dashed ? PS_DASH : PS_SOLID, 1, dashed ? RGB(130, 130, 130) : RGB(70, 90, 120));
+    HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, p);
+    RoundRect(dc, S(x), S(y), S(x + w), S(y + h), S(10), S(10));
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    if (!dashed) DeleteObject(b);
+    DeleteObject(p);
+    ab_text(dc, x + 4, y + 2, w - 8, h - 4, t, 1);
+}
+static void ab_line(HDC dc, int x1, int y1, int x2, int y2) { MoveToEx(dc, S(x1), S(y1), NULL); LineTo(dc, S(x2), S(y2)); }
+static void ab_arrow(HDC dc, int x1, int y1, int x2, int y2) {   /* horizontal or vertical line with an arrow head at (x2, y2) */
+    int hs = S(8), hw = S(4);
+    POINT p[3];
+    ab_line(dc, x1, y1, x2, y2);
+    p[0].x = S(x2); p[0].y = S(y2);
+    if (y1 == y2) { int sg = x2 > x1 ? -1 : 1; p[1].x = p[2].x = S(x2) + sg * hs; p[1].y = S(y2) - hw; p[2].y = S(y2) + hw; }
+    else { int sg = y2 > y1 ? -1 : 1; p[1].y = p[2].y = S(y2) + sg * hs; p[1].x = S(x2) - hw; p[2].x = S(x2) + hw; }
+    Polygon(dc, p, 3);
+}
+static void ab_paint(HDC dc) {
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(20, 20, 20));
+    HGDIOBJ of = SelectObject(dc, hFont);
+    HPEN pen = CreatePen(PS_SOLID, 2, RGB(50, 70, 110));
+    HBRUSH br = CreateSolidBrush(RGB(50, 70, 110));
+    HGDIOBJ op = SelectObject(dc, pen), ob = SelectObject(dc, br);
+    ab_text(dc, 10, 2, 580, 22, T(L"運作原理（簡圖）：遊戲要畫圖時，會先經過本工具的 winmm.dll", L"How it works: when the game draws a picture, it first goes through this tool's winmm.dll"), 0);
+    ab_box(dc, 10, 30, 150, 54, RGB(230, 238, 250), T(L"遊戲\nFantasy4U.exe", L"The game\nFantasy4U.exe"), 0);
+    ab_box(dc, 225, 30, 170, 54, RGB(255, 233, 190), T(L"winmm.dll（本工具）\n攔截「畫圖」這一步", L"winmm.dll (this tool)\nwatches the \"draw\" step"), 0);
+    ab_box(dc, 455, 30, 135, 54, RGB(214, 240, 220), T(L"螢幕\nHD 高解析度畫面", L"Screen\nsharp HD picture"), 0);
+    ab_box(dc, 225, 122, 120, 54, RGB(255, 247, 215), T(L"f4u_hd 資料夾\nAI 放大圖片", L"folder f4u_hd\nAI-upscaled pictures"), 0);
+    ab_box(dc, 455, 122, 135, 54, RGB(236, 236, 236), T(L"系統原本的 winmm.dll\n聲音等功能照常", L"Windows' own winmm.dll\nsound etc. as usual"), 0);
+    ab_arrow(dc, 160, 57, 225, 57);
+    ab_arrow(dc, 395, 57, 455, 57);
+    ab_arrow(dc, 270, 84, 270, 122);
+    ab_line(dc, 370, 84, 370, 149);
+    ab_arrow(dc, 370, 149, 455, 149);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(pen);
+    DeleteObject(br);
+    ab_text(dc, 161, 34, 64, 20, T(L"① 要畫圖", L"1 draw"), 1);
+    ab_text(dc, 396, 34, 58, 20, T(L"③ 畫出", L"3 shown"), 1);
+    ab_text(dc, 278, 92, 90, 28, T(L"② 有放大圖嗎？", L"2 upscaled picture?"), 0);
+    ab_text(dc, 10, 122, 200, 54, T(L"有 → 換成 AI 放大圖\n沒有 → 照原圖畫", L"yes: use the AI picture\nno: draw the original"), 0);
+    ab_text(dc, 372, 118, 80, 28, T(L"其餘轉交", L"the rest is passed on"), 1);
+    ab_box(dc, 10, 192, 580, 46, 0, T(L"網路、伺服器、Launcher、遊戲規則（移動／戰鬥／物品／視野）：完全不經過這裡，沒有任何改變", L"Network, servers, launcher, game rules (movement / combat / items / view range): none of this passes through here and nothing is changed"), 1);
+    SelectObject(dc, of);
+}
+static const wchar_t *about_text(void) {
+    static wchar_t b[7000];
+    b[0] = 0;
+#define AB(zhs, ens) wcscat(b, T(zhs, ens))
+    AB(L"一、這個 AI 放大是怎麼做的\r\n"
+       L"我們把遊戲裡的圖片（角色、怪物、地面、介面、特效）用 AI 放大成 1.8～3.6 倍的高解析度版本，存在遊戲資料夾裡的 f4u_hd 資料夾。遊戲每次要「畫圖」時，本工具的 winmm.dll 會先看一眼：有對應的 AI 放大圖，就換成放大圖再畫到螢幕；沒有就照原樣畫。\r\n\r\n",
+       L"1. How is it made?\r\n"
+       L"The pictures of the game (characters, monsters, ground, interface, effects) were upscaled by AI to 1.8 - 3.6 times and are stored in the folder f4u_hd in the game folder. Every time the game draws a picture, the winmm.dll of this tool looks first: if there is an AI-upscaled picture for it, that one is drawn on the screen; if not, the original is drawn.\r\n\r\n");
+    AB(L"二、改了哪些檔案\r\n"
+       L"只新增兩樣東西：\r\n"
+       L"  1. winmm.dll：一個小程式（繪圖鉤子），放在遊戲資料夾。\r\n"
+       L"  2. f4u_hd 資料夾：AI 放大圖片（*.bin）和設定檔 options.txt。\r\n"
+       L"遊戲執行時還會寫一個記錄資料夾 f4u_blitlog（最大 20 MB，裡面沒有帳號、角色名、聊天或伺服器位址）。\r\n"
+       L"遊戲原本的檔案（F4U.bin、Fantasy4U.exe、Launcher 等）一個都不修改。如果資料夾裡本來就有 winmm.dll，會先備份成 winmm.dll.hd_backup，按「移除」就會還原。\r\n\r\n",
+       L"2. Which files are changed?\r\n"
+       L"Only two things are added:\r\n"
+       L"  1. winmm.dll: a small program (a drawing hook) in the game folder.\r\n"
+       L"  2. The folder f4u_hd: the AI-upscaled pictures (*.bin) and the settings file options.txt.\r\n"
+       L"While you play, a log folder f4u_blitlog is also written (20 MB at most; no account names, chat or server addresses in it).\r\n"
+       L"The original files of the game (F4U.bin, Fantasy4U.exe, the launcher ...) are not modified at all. If the folder already had a winmm.dll, it is saved as winmm.dll.hd_backup first and restored by \"Remove\".\r\n\r\n");
+    AB(L"三、對遊戲有什麼影響\r\n"
+       L"  • 畫面更細緻（要用大一點的視窗才看得出來）。\r\n"
+       L"  • 要多讀圖片，所以會用較多硬碟空間和記憶體；電腦較慢就選小一點的倍數。\r\n"
+       L"  • 遊戲中按 End 鍵可以隨時開關 AI 放大，和原圖比較。\r\n\r\n",
+       L"3. What does it change in the game?\r\n"
+       L"  • The picture is sharper (you see it best in a large window).\r\n"
+       L"  • More pictures are read, so it needs more disk space and memory; on a slower PC choose a smaller scale.\r\n"
+       L"  • In the game, the End key switches the AI upscale on and off at any time, to compare with the original.\r\n\r\n");
+    AB(L"四、不會受影響的功能\r\n"
+       L"  • 不連線，不攔截、不改任何網路封包；啟動 C 服／P 服 Launcher 的方法不變。\r\n"
+       L"  • 不改遊戲規則：移動、戰鬥、物品、商店、視野格數都和原來一樣。\r\n"
+       L"  • 不加速，沒有任何外掛功能（自動打怪、穿牆等）。\r\n"
+       L"  • 不修改遊戲本身的檔案；按「移除」就完全回到原狀。\r\n\r\n",
+       L"4. What is not affected?\r\n"
+       L"  • It does not connect anywhere and does not intercept or change any network packet; the way you start the C or P server launcher stays the same.\r\n"
+       L"  • The game rules are unchanged: movement, combat, items, shops and the view range in cells are as before.\r\n"
+       L"  • No speed-up and no cheat functions (auto-hunting, walking through walls ...).\r\n"
+       L"  • The files of the game itself are not modified; \"Remove\" restores the original state completely.\r\n\r\n");
+    AB(L"五、為什麼防毒軟體會警告？\r\n"
+       L"winmm.dll 是 Windows 系統檔案的名字（聲音功能）。本工具的做法是：在遊戲資料夾放一個同名的 winmm.dll，讓遊戲先載入它，它再把其他工作交還給系統真正的 winmm.dll（見上圖）。外掛和木馬也常用同樣的方法，所以防毒軟體看到「同名的系統檔＋攔截畫圖」就容易誤報。另外安裝程式沒有數位簽章、會從網路下載並解壓大檔、還會寫進遊戲資料夾，也會被當成可疑。\r\n"
+       L"解決方法：把遊戲資料夾（以及放安裝程式的資料夾）加入防毒軟體的「排除」清單，之後就可以如常使用。檔案有沒有被改過，可以用下載頁發佈說明裡的 SHA-256 核對。請只從官方下載頁取得。\r\n",
+       L"5. Why does antivirus software warn?\r\n"
+       L"winmm.dll is the name of a Windows system file (sound). This tool puts a file of the same name in the game folder, so the game loads it first, and it hands everything else back to the real winmm.dll of Windows (see the diagram). Cheats and trojans use the same trick, so an antivirus program that sees \"a system file name + watching the drawing\" easily gives a false alarm. The setup program is also not code-signed, downloads and unpacks big files and writes into the game folder, which looks suspicious too.\r\n"
+       L"What to do: add the game folder (and the folder of the setup program) to the exclusions of your antivirus program; then it works as usual. You can check that a file is unchanged with the SHA-256 in the release notes of the download page. Please get it from the official download page only.\r\n");
+#undef AB
+    return b;
+}
+static LRESULT CALLBACK about_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(w, &ps); ab_paint(dc); EndPaint(w, &ps); return 0; }
+    case WM_SIZE:
+        if (hAboutEdit) MoveWindow(hAboutEdit, S(10), S(250), LOWORD(lp) - S(20), HIWORD(lp) - S(250) - S(10), TRUE);
+        return 0;
+    case WM_DESTROY: hAboutWin = NULL; hAboutEdit = NULL; return 0;
+    }
+    return DefWindowProcW(w, m, wp, lp);
+}
+static void open_about(void) {
+    if (hAboutWin) { SetForegroundWindow(hAboutWin); return; }
+    static int registered = 0;
+    if (!registered) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.lpfnWndProc = about_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+        wc.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
+        wc.lpszClassName = L"F4UHDAbout";
+        RegisterClassW(&wc);
+        registered = 1;
+    }
+    RECT r = { 0, 0, S(620), S(250 + 330) };
+    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    hAboutWin = CreateWindowExW(0, L"F4UHDAbout", T(L"這是什麼？AI 放大怎麼做、改了什麼、為什麼防毒會警告", L"What is this? How it is made, what it changes, why antivirus warns"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, hMain, NULL, GetModuleHandleW(NULL), NULL);
+    hAboutEdit = CreateWindowExW(0, L"EDIT", about_text(), WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 0, 0, 10, 10, hAboutWin, NULL, GetModuleHandleW(NULL), NULL);
+    SendMessageW(hAboutEdit, WM_SETFONT, (WPARAM)hFont, TRUE);
+    SendMessageW(hAboutEdit, EM_SETSEL, 0, 0);
+    GetClientRect(hAboutWin, &r);
+    SendMessageW(hAboutWin, WM_SIZE, 0, MAKELPARAM(r.right, r.bottom));
+}
+
 static wchar_t rtext[3][420];
 static void apply_language(void) {
+    if (hAboutWin) DestroyWindow(hAboutWin);   /* it is opened again in the new language */
+    SetWindowTextW(hAbout, T(L"這是什麼？說明與圖解：AI 放大怎麼做、改了什麼、為什麼防毒會警告", L"What is this? Explanation and diagram: how it works, what it changes, why antivirus warns"));
     wchar_t title[200];
     swprintf(title, 200, T(L"F4U AI HD 畫質安裝程式%ls", L"F4U AI HD setup%ls"), is_elevated() ? T(L" － 系統管理員", L" - administrator") : L"");
     SetWindowTextW(hMain, title);
@@ -1271,6 +1451,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         case ID_RA: case ID_RB: case ID_RC: if (HIWORD(wp) == BN_CLICKED) { user_picked = 1; update_buttons_text(); update_status(); } break;
         case ID_CHECK: if (!busy) start_check(); break;
         case ID_PREVIEW: open_preview(); break;
+        case ID_ABOUT: open_about(); break;
         case ID_LANG:
             if (HIWORD(wp) == CBN_SELCHANGE) {
                 zh = SendMessageW(hLang, CB_GETCURSEL, 0, 0) == 0;
@@ -1347,6 +1528,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
         else if (!_wcsicmp(argv[i], L"/verify")) auto_action = 3;
         else if (!_wcsicmp(argv[i], L"/quit")) auto_quit = 1;
         else if (!_wcsicmp(argv[i], L"/preview")) open_prev = 1;
+        else if (!_wcsicmp(argv[i], L"/about")) open_abt = 1;
         else if (!_wcsnicmp(argv[i], L"/scale:", 7)) force_scale = _wtoi(argv[i] + 7);
         else if (!_wcsnicmp(argv[i], L"/source:", 8)) wcsncpy(baseurl, argv[i] + 8, 500);
         else if (argv[i][0] != L'/') { wcsncpy(argpath, argv[i], MAX_PATH - 1); argpath[MAX_PATH - 1] = 0; }
@@ -1402,7 +1584,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
     wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1));   /* the icon in setup_gui.rc */
     if (!wc.hIcon) wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
     RegisterClassW(&wc);
-    const int dy = 28;   /* extra room for the two-line screen text */
+    const int dy = 28 + 34;   /* extra room: the two-line screen text (28) and the "what is this" button (34) */
     RECT r = { 0, 0, S(600), S(648 + dy) };
     AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
     hMain = CreateWindowExW(WS_EX_ACCEPTFILES, L"F4UHDSetup", L"F4U AI HD", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, hi, NULL);
@@ -1412,7 +1594,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
     SendMessageW(hLang, CB_ADDSTRING, 0, (LPARAM)L"English");
     SendMessageW(hLang, CB_SETCURSEL, zh ? 0 : 1, 0);
     hPreview = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 466, 42, 120, 28, ID_PREVIEW);
-    hScreen = mk(L"STATIC", L"", SS_NOPREFIX, 14, 78, 572, 20 + dy, ID_SCREEN);
+    hAbout = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 14, 76, 572, 28, ID_ABOUT);
+    hScreen = mk(L"STATIC", L"", SS_NOPREFIX, 14, 78 + 34, 572, 20 + 28, ID_SCREEN);
     hStep2 = mk(L"STATIC", L"", 0, 14, 102 + dy, 572, 52, ID_HOW);
     for (int i = 0; i < 3; i++) hRadio[i] = mk(L"BUTTON", L"", BS_AUTORADIOBUTTON | BS_MULTILINE | WS_TABSTOP | (i == 0 ? WS_GROUP : 0), 24, 158 + dy + i * 48, 562, 44, ID_RA + i);
     hRec = mk(L"STATIC", L"", SS_NOPREFIX, 14, 306 + dy, 572, 20, 0);
@@ -1461,6 +1644,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
     update_status();
     ShowWindow(hMain, show);
     if (open_prev) PostMessageW(hMain, WM_COMMAND, MAKEWPARAM(ID_PREVIEW, BN_CLICKED), 0);
+    if (open_abt) PostMessageW(hMain, WM_COMMAND, MAKEWPARAM(ID_ABOUT, BN_CLICKED), 0);
     if (auto_action) PostMessageW(hMain, WM_AUTO, 0, 0);
     update_buttons_text();   /* the text of the install button (download or copy) */
     SetTimer(hMain, 1, 5000, NULL);
