@@ -28,7 +28,7 @@ AI-upscaled picture layer for the OEM original client of Fantasy for You, as an 
 
 - `gui/` : source of the installer (`setup_gui.c`, `lzmadec.h` = a small LZMA decoder written from the public specification, `setup_gui.rc` = icon and version information, `f4uhd_ico01.ico`, `preview_emb/` = the before / after pictures built into the installer, `build_gui.sh`).
 - `make_hook_assets.py` : makes the small drawing-hook files of a release (`winmm_x<N>.dll` and `hook_x<N>.json` with version and SHA-256); the installer downloads them after the big volumes and replaces `winmm.dll`, and can update only them later.
-- `make_installer_json.py`, `release_files/` : `installer.json` (build number, size, SHA-256 of the installer) and the "What's new" texts of a release. Every time it starts, the installer reads them: a higher build replaces the installer by itself, and the data and hook versions are checked.
+- `make_installer_json.py`, `release_files/` : `F4U_HD_installer.json` (build number, size, SHA-256 of the installer) and the "What's new" texts of a release. Every time it starts, the installer reads them: a higher build replaces the installer by itself, and the data and hook versions are checked.
 - `make_assets.py` : makes the download volumes of a scale (many independent LZMA streams cut into volumes below 2 GiB, SHA-256 per volume).
 - Release assets: `F4U_HD_Setup.exe`, and per scale `manifest_x<N>.json`, `assets_x<N>.json`, `F4U_HD_x<N>_<version>.lzma.NNN`.
 

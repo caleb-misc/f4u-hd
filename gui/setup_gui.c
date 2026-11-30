@@ -35,7 +35,7 @@ enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID
 #define WM_DONE (WM_APP + 3)
 #define WM_AUTO (WM_APP + 4)
 #define WM_STARTCHECK (WM_APP + 5)
-/* The build number of this installer: the release has installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
+/* The build number of this installer: the release has F4U_HD_installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
 #ifndef INSTALLER_BUILD
 #define INSTALLER_BUILD 2
 #endif
@@ -1113,7 +1113,7 @@ static void start_check(void) {
 }
 
 /* ---- start-up check (a few small files; failures are silent) ----
- * 1. self_update: installer.json of the release says the newest build of this program (build, file, size, sha256); a higher build is downloaded, checked, and replaces this program (the running
+ * 1. self_update: F4U_HD_installer.json of the release says the newest build of this program (build, file, size, sha256); a higher build is downloaded, checked, and replaces this program (the running
  *    exe is renamed to .old, the new one takes its place, it is started with the same arguments and the old process ends; the new copy deletes the .old file).
  * 2. the newest data version and drawing-hook version of every scale (manifest_x<N>.json, hook_x<N>.json): the status and the install button say when an update is waiting.
  * 3. whatsnew_zh-TW.txt / whatsnew_en.txt: the "What's new" window. */
@@ -1123,7 +1123,7 @@ static int self_update(void) {
     GetModuleFileNameW(NULL, self, MAX_PATH);
     swprintf(neu, MAX_PATH + 8, L"%ls.new", self);
     swprintf(old, MAX_PATH + 8, L"%ls.old", self);
-    url_of(u, 1200, L"installer.json");
+    url_of(u, 1200, L"F4U_HD_installer.json");
     if (!u[0]) return 0;
     char *j = http_text(u);
     if (!j) return 0;
