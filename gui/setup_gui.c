@@ -37,7 +37,7 @@ enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID
 #define WM_STARTCHECK (WM_APP + 5)
 /* The build number of this installer: the release has F4U_HD_installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
 #ifndef INSTALLER_BUILD
-#define INSTALLER_BUILD 2
+#define INSTALLER_BUILD 3
 #endif
 #define MAXFILES 64
 
@@ -48,6 +48,7 @@ typedef struct { wchar_t file[120]; ULONGLONG size; char hash[65]; } Vol;
 static Vol vols[MAXVOLS];
 static int nvols = 0;
 static ULONGLONG compbytes = 0;
+static wchar_t vol_base[500] = L"";   /* where the volumes are (F4U_HD_assets_x<N>.json: "base"): the data release; empty = next to the other files */
 static char pkgver[64] = "";   /* version of the manifest that was loaded last */
 static char av_ver[3][64], av_hook[3][64];   /* the newest data version and drawing-hook version found online, per scale (index as SCALES), "" = not known */
 static int no_update = 0, was_updated = 0;   /* /noupdate: no check at start; /updated: this process was started by the self-update */
@@ -335,9 +336,18 @@ static void url_of(wchar_t *out, int n, const wchar_t *name) {
     for (wchar_t *c = out; *c; c++) if (*c == L'\\') *c = L'/';
 }
 
-/* assets_x<scale>.json (make_assets.py): raw_bytes, compressed_bytes and the volumes (file, size, sha256) */
+/* the address of a volume: the data release named in F4U_HD_assets_x<scale>.json ("base"), else the same address as the other files */
+static void vol_url(wchar_t *out, int n, const wchar_t *name) {
+    if (vol_base[0] && _wcsnicmp(baseurl, L"github://", 9)) { swprintf(out, n, L"%ls/%ls", vol_base, name); return; }
+    url_of(out, n, name);
+}
+static int json_str(const char *j, const char *key, char *out, int n);
+
+/* F4U_HD_assets_x<scale>.json (make_assets.py): raw_bytes, compressed_bytes and the volumes (file, size, sha256) */
 static int parse_assets(const char *j) {
     nvols = 0;
+    vol_base[0] = 0;
+    { char b[500]; if (json_str(j, "base", b, 500)) MultiByteToWideChar(CP_UTF8, 0, b, -1, vol_base, 500); }
     compbytes = 0;
     const char *p = strstr(j, "\"volumes\":");
     if (!p) return 0;
@@ -395,13 +405,13 @@ static int load_local(int sc) {
     }
     {   /* volumes downloaded by hand (for example from another site) and put next to this program: assets_x<scale>.json, manifest_x<scale>.json and the .lzma.NNN files */
         wchar_t nm[80];
-        swprintf(nm, 80, L"manifest_x%d.json", sc);
+        swprintf(nm, 80, L"F4U_HD_manifest_x%d.json", sc);
         join(p, pkg, nm);
         char *j = read_file_text(p);
         int ok = 0;
         if (j) { ok = parse_manifest(j); free(j); }
         if (ok) {
-            swprintf(nm, 80, L"assets_x%d.json", sc);
+            swprintf(nm, 80, L"F4U_HD_assets_x%d.json", sc);
             join(p, pkg, nm);
             j = read_file_text(p);
             ok = 0;
@@ -416,13 +426,13 @@ static int load_source(int sc) {
     if (load_local(sc)) return 1;
     if (baseurl[0]) {
         wchar_t u[1200], nm[80];
-        swprintf(nm, 80, L"manifest_x%d.json", sc);
+        swprintf(nm, 80, L"F4U_HD_manifest_x%d.json", sc);
         url_of(u, 1200, nm);
         char *j = http_text(u);
         int ok = 0;
         if (j) { ok = parse_manifest(j); free(j); }
         if (ok) {
-            swprintf(nm, 80, L"assets_x%d.json", sc);
+            swprintf(nm, 80, L"F4U_HD_assets_x%d.json", sc);
             url_of(u, 1200, nm);
             j = http_text(u);
             ok = 0;
@@ -469,7 +479,7 @@ static int parse_hook(const char *j) {
 /* hook_x<scale>.json next to this program, else (online = 1) at the download address; 0 when there is none (an older release) */
 static int load_hook(int sc, int online) {
     wchar_t nm[80], p[MAX_PATH];
-    swprintf(nm, 80, L"hook_x%d.json", sc);
+    swprintf(nm, 80, L"F4U_HD_hook_x%d.json", sc);
     hk_local = 0;
     join(p, pkg, nm);
     char *j = read_file_text(p);
@@ -812,7 +822,7 @@ static int install_remote(void) {
     ULONGLONG total = compbytes + totalbytes, done = 0;
     for (int i = 0; i < nvols; i++) {
         join(vp, dld, vols[i].file);
-        url_of(url, 1200, vols[i].file);
+        vol_url(url, 1200, vols[i].file);
         char hex[65];
         if (remote == 2) {
             if (file_size(vp) != vols[i].size || !sha256_file(vp, hex, &done, total) || _stricmp(hex, vols[i].hash)) { logline(T(L"分卷檔 %ls 不存在或內容不對（請重新下載這個檔案）。", L"Volume %ls is missing or wrong (download that file again)."), vols[i].file); return 0; }
@@ -1075,7 +1085,7 @@ static DWORD WINAPI do_check(LPVOID _) {
     if (!baseurl[0]) logline(T(L"沒有設定下載網址，只能比對本機套件的版本。", L"No download address is set; only the version of a local package can be compared."));
     else {
         wchar_t u[1200], nm[80];
-        swprintf(nm, 80, L"manifest_x%d.json", scale);
+        swprintf(nm, 80, L"F4U_HD_manifest_x%d.json", scale);
         url_of(u, 1200, nm);
         char *j = http_text(u);
         const char *v = j ? strstr(j, "\"version\":") : NULL;
@@ -1198,14 +1208,14 @@ static DWORD WINAPI do_startup(LPVOID _) {
     self_update();
     for (int i = 0; i < 3; i++) {
         wchar_t nm[80], u[1200];
-        swprintf(nm, 80, L"manifest_x%d.json", SCALES[i]);
+        swprintf(nm, 80, L"F4U_HD_manifest_x%d.json", SCALES[i]);
         url_of(u, 1200, nm);
         char *j = u[0] ? http_text(u) : NULL;
         if (j) { char v[64] = ""; if (json_str(j, "version", v, 64)) strcpy(av_ver[i], v); free(j); }
         if (load_hook(SCALES[i], 1)) strcpy(av_hook[i], hk_ver);
     }
     for (int k = 0; k < 2; k++) {
-        const wchar_t *nm = k ? L"whatsnew_en.txt" : L"whatsnew_zh-TW.txt";
+        const wchar_t *nm = k ? L"F4U_HD_whatsnew_en.txt" : L"F4U_HD_whatsnew_zh-TW.txt";
         wchar_t u[1200];
         url_of(u, 1200, nm);
         char *j = u[0] ? http_text(u) : NULL;

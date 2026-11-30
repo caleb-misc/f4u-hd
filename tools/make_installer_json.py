@@ -4,7 +4,8 @@ a higher build than its own is downloaded and replaces it (self_update in setup_
 import hashlib, json, os, re, sys
 exe, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 here = os.path.dirname(os.path.abspath(__file__))
-src = open(os.path.join(here, "gui", "setup_gui.c"), encoding="utf-8").read()
+cand = [os.path.join(here, "gui", "setup_gui.c"), os.path.join(here, "..", "gui", "setup_gui.c")]   # next to the lab copy of this script, or from tools\ in the repository
+src = open(next(c for c in cand if os.path.exists(c)), encoding="utf-8").read()
 build = int(re.search(r"#define INSTALLER_BUILD (\d+)", src).group(1))
 data = open(exe, "rb").read()
 os.makedirs(out, exist_ok=True)

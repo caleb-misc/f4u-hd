@@ -27,10 +27,15 @@ AI-upscaled picture layer for the OEM original client of Fantasy for You, as an 
 ## Files
 
 - `gui/` : source of the installer (`setup_gui.c`, `lzmadec.h` = a small LZMA decoder written from the public specification, `setup_gui.rc` = icon and version information, `f4uhd_ico01.ico`, `preview_emb/` = the before / after pictures built into the installer, `build_gui.sh`).
-- `make_hook_assets.py` : makes the small drawing-hook files of a release (`winmm_x<N>.dll` and `hook_x<N>.json` with version and SHA-256); the installer downloads them after the big volumes and replaces `winmm.dll`, and can update only them later.
-- `make_installer_json.py`, `release_files/` : `F4U_HD_installer.json` (build number, size, SHA-256 of the installer) and the "What's new" texts of a release. Every time it starts, the installer reads them: a higher build replaces the installer by itself, and the data and hook versions are checked.
-- `make_assets.py` : makes the download volumes of a scale (many independent LZMA streams cut into volumes below 2 GiB, SHA-256 per volume).
-- Release assets: `F4U_HD_Setup.exe`, and per scale `manifest_x<N>.json`, `assets_x<N>.json`, `F4U_HD_x<N>_<version>.lzma.NNN`.
+- `tools/` : the scripts that make a release. `make_assets.py` (download volumes of a scale: independent LZMA streams cut into volumes below 2 GiB, SHA-256 per volume), `make_hook_assets.py` (the small drawing-hook files), `make_installer_json.py` (`F4U_HD_installer.json`: build number, size and SHA-256 of the installer), `release_files/` (the "What's new" texts). `tools/PUBLISH.md` lists the steps.
+- `docs/` : screenshot for this page.
+
+## Where the files are
+
+All release files have names that start with `F4U_HD_`. There are two kinds of releases:
+
+- **The latest release** (`app-...`, the one the "Latest" label points to): the installer `F4U_HD_Setup.exe` (the only file a player needs), `F4U_HD_installer.json` (installer build), `F4U_HD_hook_x<N>.json` + `F4U_HD_winmm_x<N>.dll` (the small drawing hook per scale), `F4U_HD_manifest_x<N>.json` + `F4U_HD_assets_x<N>.json` (the data version and its volumes; `base` says in which release the volumes are), `F4U_HD_whatsnew_*.txt`. The installer reads these with `releases/latest/download/<name>`.
+- **A data release** (`data-v...`): the big volumes `F4U_HD_x<N>_<version>.lzma.NNN`. They stay as they are when only the installer or the hook is updated; the installer downloads them by itself, nobody needs to download them by hand.
 
 ## 授權與用途
 
