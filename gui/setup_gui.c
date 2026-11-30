@@ -1394,7 +1394,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.lpszClassName = L"F4UHDSetup";
-    wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
+    wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1));   /* the icon in setup_gui.rc */
+    if (!wc.hIcon) wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
     RegisterClassW(&wc);
     const int dy = 28;   /* extra room for the two-line screen text */
     RECT r = { 0, 0, S(600), S(648 + dy) };

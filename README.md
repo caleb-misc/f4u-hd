@@ -7,13 +7,17 @@ AI-upscaled picture layer for the OEM original client of Fantasy for You, as an 
 - The add-on is two things in the game folder: `winmm.dll` (a drawing hook) and the folder `f4u_hd` (AI-upscaled pictures). The client is not modified; the installer's Remove button deletes both and restores any `winmm.dll` it had to keep.
 - It does not connect to any game server, does not touch network packets and does not speed the client up. It contains no original game files.
 
+## Antivirus warnings
+
+`F4U_HD_Setup.exe` and `winmm.dll` are not code-signed yet, so some antivirus programs warn about them or quarantine them, although the installer is built from the source in `gui/` (`sh gui/build_gui.sh`; MinGW, 32-bit) and `winmm.dll` is a drawing hook that does not touch the network. If it happens: compare the SHA-256 with the one in the release notes, restore the file from quarantine and add the installer folder and the game folder to the exclusions, or use the plain-text `.cmd` scripts of an unpacked package; please also report the false positive to your antivirus vendor.
+
 ## Status
 
 **Private test repository.** Nothing here is public until the operators of the C and P servers have agreed.
 
 ## Files
 
-- `gui/` : source of the installer (`setup_gui.c`, `lzmadec.h` = a small LZMA decoder written from the public specification, `build_gui.sh`).
+- `gui/` : source of the installer (`setup_gui.c`, `lzmadec.h` = a small LZMA decoder written from the public specification, `setup_gui.rc` = icon and version information, `make_icon.py`, `build_gui.sh`).
 - `make_assets.py` : makes the download volumes of a scale (many independent LZMA streams cut into volumes below 2 GiB, SHA-256 per volume).
 - Release assets: `F4U_HD_Setup.exe`, and per scale `manifest_x<N>.json`, `assets_x<N>.json`, `F4U_HD_x<N>_<version>.lzma.NNN`.
 

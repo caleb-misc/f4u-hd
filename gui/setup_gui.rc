@@ -1,0 +1,27 @@
+1 ICON "f4uhd.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,43,1,0
+PRODUCTVERSION 0,43,1,0
+FILEOS 0x4
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "CA (unofficial fan project)"
+      VALUE "FileDescription", "F4U AI HD setup (installer of an optional picture add-on)"
+      VALUE "FileVersion", "0.43.1.0"
+      VALUE "InternalName", "F4U_HD_Setup"
+      VALUE "LegalCopyright", "Made by CA. Source: see README."
+      VALUE "OriginalFilename", "F4U_HD_Setup.exe"
+      VALUE "ProductName", "F4U AI HD"
+      VALUE "ProductVersion", "v43r1"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
