@@ -1,0 +1,7 @@
+What is new in this version (installer build 2, drawing hook v44r1)
+  • The installer checks for updates when it starts: itself (a newer build is downloaded, checked, replaces the program and restarts it), the picture data and the drawing hook. No manual download of new versions any more.
+  • An FPS line under the in-game clock (always on). 30 is the highest speed the OEM game supports, so 30 means full speed.
+  • The End key also switches the interface texts and the chat-bar icons.
+  • Fixed: in rain and snow, parts of the screen showed the original picture for a moment.
+  • New "What is this?" window with a diagram, built-in before / after pictures, multi-monitor detection (move the window to the monitor you play on).
+  • The drawing hook is a small separate file; a hook update downloads only about 0.1 MB.

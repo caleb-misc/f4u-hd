@@ -29,11 +29,16 @@
 #include <ctype.h>
 #include "lzmadec.h"
 
-enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID_BAR, ID_LOG, ID_SCREEN, ID_HOW, ID_RA, ID_RB, ID_RC, ID_LANG, ID_PREVIEW, ID_SUPPORT, ID_CHECK, ID_ABOUT };
+enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID_BAR, ID_LOG, ID_SCREEN, ID_HOW, ID_RA, ID_RB, ID_RC, ID_LANG, ID_PREVIEW, ID_SUPPORT, ID_CHECK, ID_ABOUT, ID_NEWS };
 #define WM_LOGLINE (WM_APP + 1)
 #define WM_PROGRESS (WM_APP + 2)
 #define WM_DONE (WM_APP + 3)
 #define WM_AUTO (WM_APP + 4)
+#define WM_STARTCHECK (WM_APP + 5)
+/* The build number of this installer: the release has installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
+#ifndef INSTALLER_BUILD
+#define INSTALLER_BUILD 2
+#endif
 #define MAXFILES 64
 
 typedef struct { wchar_t rel[260]; char hash[65]; ULONGLONG size; } Item;
@@ -43,11 +48,16 @@ typedef struct { wchar_t file[120]; ULONGLONG size; char hash[65]; } Vol;
 static Vol vols[MAXVOLS];
 static int nvols = 0;
 static ULONGLONG compbytes = 0;
-static char pkgver[64] = "", avail_ver[64] = "";   /* version of the manifest that was loaded last; version known to be available online for avail_scale */
-static int avail_scale = 0;
+static char pkgver[64] = "";   /* version of the manifest that was loaded last */
+static char av_ver[3][64], av_hook[3][64];   /* the newest data version and drawing-hook version found online, per scale (index as SCALES), "" = not known */
+static int no_update = 0, was_updated = 0;   /* /noupdate: no check at start; /updated: this process was started by the self-update */
+static wchar_t g_cmdargs[1000] = L"";       /* the command line without the program name and without /updated (given to the new copy after a self-update) */
+static char wn_zh[9000] = "", wn_en[9000] = "";   /* what is new, from whatsnew_zh-TW.txt / whatsnew_en.txt of the release (UTF-8); empty = not fetched */
+static int latest_build = 0;                 /* the installer build found online */
 
 static const int SCALES[3] = { 18, 24, 36 };
 static const double SIZE_GB[3] = { 5.4, 9.6, 21.7 };
+static int sidx(int sc) { for (int i = 0; i < 3; i++) if (SCALES[i] == sc) return i; return -1; }
 
 static HWND hMain, hPath, hBrowse, hInstall, hRemove, hVerify, hStatus, hBar, hLog, hScreen, hRadio[3], hLang, hPreview, hSupport, hStep2, hRec, hStep3, hCheck;
 static HFONT hFont;
@@ -222,6 +232,7 @@ static int http_open(const wchar_t *url, ULONGLONG from, HINTERNET *hc, HINTERNE
     if (!WinHttpCrackUrl(url, 0, 0, &uc)) return 0;
     if (!h_session) {
         h_session = WinHttpOpen(L"F4U-HD-Setup/2", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (h_session) WinHttpSetTimeouts(h_session, 8000, 8000, 20000, 40000);   /* no network: the start-up check gives up in seconds */
         if (h_session) {   /* Windows 7 needs TLS 1.2 asked for by hand (it works there with SP1 and update KB3140245); older flags are the fallback */
             DWORD proto = 0x800 | 0x200 | 0x80;
             if (!WinHttpSetOption(h_session, WINHTTP_OPTION_SECURE_PROTOCOLS, &proto, sizeof proto)) { proto = 0x200 | 0x80; WinHttpSetOption(h_session, WINHTTP_OPTION_SECURE_PROTOCOLS, &proto, sizeof proto); }
@@ -432,8 +443,6 @@ static int load_source(int sc) {
 static char hk_ver[64] = "", hk_file[120] = "", hk_hash[65] = "";
 static ULONGLONG hk_size = 0;
 static int hk_local = 0;
-static char avail_hook[64] = "";
-static int avail_hook_scale = 0;
 static char inst_hook[64] = "", inst_hooksha[65] = "";   /* what do_install is installing (written to the marker) */
 
 static int json_str(const char *j, const char *key, char *out, int n) {
@@ -469,9 +478,10 @@ static int load_hook(int sc, int online) {
         wchar_t u[1200];
         url_of(u, 1200, nm);
         if (!u[0]) return 0;
+        int pq = http_quiet;
         http_quiet = 1;
         j = http_text(u);
-        http_quiet = 0;
+        http_quiet = pq;
         if (j) { int ok = parse_hook(j); free(j); if (ok) return 1; }
     }
     return 0;
@@ -549,16 +559,18 @@ static int available_version(int sc, char *ver) {
     ver[0] = 0;
     if (!sc) return 0;
     if (!busy && load_local(sc) && pkgver[0]) { strcpy(ver, pkgver); return 1; }
-    if (avail_scale == sc && avail_ver[0]) { strcpy(ver, avail_ver); return 2; }
+    int si = sidx(sc);
+    if (si >= 0 && av_ver[si][0]) { strcpy(ver, av_ver[si]); return 2; }
     return 0;
 }
 
 /* an online check found a newer drawing hook for this scale than the installed one (the hook version, or else the version of the volumes it came with) */
 static int hook_newer(int sc, const char *iver, const wchar_t *d) {
     char hv[64], hs[65];
-    if (!sc || avail_hook_scale != sc || !avail_hook[0]) return 0;
+    int si = sidx(sc);
+    if (si < 0 || !av_hook[si][0]) return 0;
     marker_hook(d, hv, hs);
-    return ver_cmp(hv[0] ? hv : iver, avail_hook) < 0;
+    return ver_cmp(hv[0] ? hv : iver, av_hook[si]) < 0;
 }
 
 static void update_status(void) {
@@ -1070,18 +1082,16 @@ static DWORD WINAPI do_check(LPVOID _) {
         const char *q = v ? strchr(v + 10, '"') : NULL;
         if (q) {
             q++;
-            int n = 0;
-            while (*q && *q != '"' && n < 60) avail_ver[n++] = *q++;
-            avail_ver[n] = 0;
-            avail_scale = scale;
+            int n = 0, si = sidx(scale);
+            char tmpv[64];
+            while (*q && *q != '"' && n < 60) tmpv[n++] = *q++;
+            tmpv[n] = 0;
+            if (si >= 0) { strcpy(av_ver[si], tmpv); av_hook[si][0] = 0; }
             wchar_t w[80];
-            wide_of(avail_ver, w, 80);
+            wide_of(tmpv, w, 80);
             logline(T(L"網路上 x%d 的最新版本：%ls", L"Latest online version of x%d: %ls"), scale, w);
-            avail_hook_scale = 0;
-            avail_hook[0] = 0;
-            if (load_hook(scale, 1)) {
-                strcpy(avail_hook, hk_ver);
-                avail_hook_scale = scale;
+            if (si >= 0 && load_hook(scale, 1)) {
+                strcpy(av_hook[si], hk_ver);
                 wide_of(hk_ver, w, 80);
                 logline(T(L"網路上 x%d 的最新繪圖鉤子：%ls", L"Latest online drawing hook of x%d: %ls"), scale, w);
             }
@@ -1100,6 +1110,126 @@ static void start_check(void) {
     EnableWindow(hInstall, FALSE); EnableWindow(hRemove, FALSE); EnableWindow(hVerify, FALSE); EnableWindow(hBrowse, FALSE); EnableWindow(hCheck, FALSE);
     for (int i = 0; i < 3; i++) EnableWindow(hRadio[i], FALSE);
     CloseHandle(CreateThread(NULL, 0, do_check, NULL, 0, NULL));
+}
+
+/* ---- start-up check (a few small files; failures are silent) ----
+ * 1. self_update: installer.json of the release says the newest build of this program (build, file, size, sha256); a higher build is downloaded, checked, and replaces this program (the running
+ *    exe is renamed to .old, the new one takes its place, it is started with the same arguments and the old process ends; the new copy deletes the .old file).
+ * 2. the newest data version and drawing-hook version of every scale (manifest_x<N>.json, hook_x<N>.json): the status and the install button say when an update is waiting.
+ * 3. whatsnew_zh-TW.txt / whatsnew_en.txt: the "What's new" window. */
+static int self_update(void) {
+    wchar_t self[MAX_PATH], neu[MAX_PATH + 8], old[MAX_PATH + 8], u[1200], wf[120];
+    char hash[65] = "", file[120] = "";
+    GetModuleFileNameW(NULL, self, MAX_PATH);
+    swprintf(neu, MAX_PATH + 8, L"%ls.new", self);
+    swprintf(old, MAX_PATH + 8, L"%ls.old", self);
+    url_of(u, 1200, L"installer.json");
+    if (!u[0]) return 0;
+    char *j = http_text(u);
+    if (!j) return 0;
+    int build = 0;
+    ULONGLONG size = 0;
+    const char *b = strstr(j, "\"installer\":"), *z = strstr(j, "\"size\":");
+    if (b) build = atoi(b + 12);
+    if (z) size = _strtoui64(z + 7, NULL, 10);
+    int okf = json_str(j, "sha256", hash, 65) && json_str(j, "file", file, 120);
+    free(j);
+    latest_build = build;
+    if (!okf || build <= INSTALLER_BUILD) return 0;
+    if (strlen(hash) != 64 || size < 100000 || size > (200ULL << 20) || strchr(file, '\\') || strchr(file, '/')) return 0;
+    MultiByteToWideChar(CP_UTF8, 0, file, -1, wf, 120);
+    logline(T(L"有新版安裝程式（第 %d 版，你目前是第 %d 版），正在下載並自動更新……", L"A newer installer (build %d, yours is build %d) is available; downloading and updating ..."), build, INSTALLER_BUILD);
+    url_of(u, 1200, wf);
+    if (!u[0]) return 0;
+    ULONGLONG done = 0;
+    DeleteFileW(neu);
+    if (!download_file(u, neu, size, hash, wf, &done, size)) { logline(T(L"新版安裝程式沒有下載成功，這次先用目前的版本。", L"The new installer could not be downloaded; this version keeps running.")); return 0; }
+    {   /* a Windows program must start with MZ */
+        FILE *f = _wfopen(neu, L"rb");
+        unsigned char mz[2] = { 0, 0 };
+        if (f) { size_t got = fread(mz, 1, 2, f); (void)got; fclose(f); }
+        if (mz[0] != 'M' || mz[1] != 'Z') { DeleteFileW(neu); return 0; }
+    }
+    SetFileAttributesW(old, FILE_ATTRIBUTE_NORMAL);
+    DeleteFileW(old);
+    if (!MoveFileExW(self, old, MOVEFILE_REPLACE_EXISTING)) {
+        logline(T(L"無法自動替換安裝程式（錯誤 %lu，可能放在需要系統管理員權限的資料夾）。請到下載頁手動下載新版。", L"The installer could not replace itself (error %lu, maybe it lies in a folder that needs administrator rights). Please download the new version from the download page."), GetLastError());
+        DeleteFileW(neu);
+        return 0;
+    }
+    if (!MoveFileExW(neu, self, 0)) {
+        MoveFileExW(old, self, MOVEFILE_REPLACE_EXISTING);   /* put the old one back */
+        DeleteFileW(neu);
+        logline(T(L"替換安裝程式失敗，已保留原來的版本。", L"Replacing the installer failed; the old one was kept."));
+        return 0;
+    }
+    wchar_t cl[1700];
+    swprintf(cl, 1700, L"\"%ls\" %ls /updated", self, g_cmdargs);
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (CreateProcessW(NULL, cl, NULL, NULL, FALSE, 0, NULL, pkg, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        ExitProcess(0);
+    }
+    logline(T(L"安裝程式已更新到新版，請關掉這個視窗再重新開啟。", L"The installer was updated; please close this window and open it again."));
+    return 1;
+}
+
+static DWORD WINAPI cleanup_old(LPVOID _) {
+    wchar_t me[MAX_PATH + 8];
+    GetModuleFileNameW(NULL, me, MAX_PATH);
+    wcscat(me, L".new");
+    DeleteFileW(me);
+    GetModuleFileNameW(NULL, me, MAX_PATH);
+    wcscat(me, L".old");
+    for (int i = 0; i < 40 && GetFileAttributesW(me) != INVALID_FILE_ATTRIBUTES; i++) {
+        SetFileAttributesW(me, FILE_ATTRIBUTE_NORMAL);
+        if (DeleteFileW(me)) break;
+        Sleep(500);
+    }
+    return 0;
+}
+
+static DWORD WINAPI do_startup(LPVOID _) {
+    http_quiet = 1;
+    self_update();
+    for (int i = 0; i < 3; i++) {
+        wchar_t nm[80], u[1200];
+        swprintf(nm, 80, L"manifest_x%d.json", SCALES[i]);
+        url_of(u, 1200, nm);
+        char *j = u[0] ? http_text(u) : NULL;
+        if (j) { char v[64] = ""; if (json_str(j, "version", v, 64)) strcpy(av_ver[i], v); free(j); }
+        if (load_hook(SCALES[i], 1)) strcpy(av_hook[i], hk_ver);
+    }
+    for (int k = 0; k < 2; k++) {
+        const wchar_t *nm = k ? L"whatsnew_en.txt" : L"whatsnew_zh-TW.txt";
+        wchar_t u[1200];
+        url_of(u, 1200, nm);
+        char *j = u[0] ? http_text(u) : NULL;
+        if (j) { char *dst = k ? wn_en : wn_zh; strncpy(dst, j, 8999); dst[8999] = 0; free(j); }
+    }
+    http_quiet = 0;
+    {
+        int si = sidx(chosen());
+        if (si >= 0 && av_ver[si][0]) {
+            wchar_t w1[80], w2[80];
+            wide_of(av_ver[si], w1, 80);
+            wide_of(av_hook[si][0] ? av_hook[si] : av_ver[si], w2, 80);
+            logline(T(L"已檢查網路上的更新。最新版本：資料 %ls、繪圖鉤子 %ls。", L"Checked for updates online. Newest: data %ls, drawing hook %ls."), w1, w2);
+        }
+    }
+    PostMessageW(hMain, WM_DONE, 1, 1);
+    return 0;
+}
+
+static void start_startup(void) {
+    busy = 1;
+    EnableWindow(hInstall, FALSE); EnableWindow(hRemove, FALSE); EnableWindow(hVerify, FALSE); EnableWindow(hBrowse, FALSE); EnableWindow(hCheck, FALSE);
+    for (int i = 0; i < 3; i++) EnableWindow(hRadio[i], FALSE);
+    CloseHandle(CreateThread(NULL, 0, do_startup, NULL, 0, NULL));
 }
 
 static HWND mk(const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y, int w, int h, int id) {
@@ -1468,7 +1598,7 @@ static void ab_paint(HDC dc) {
     SelectObject(dc, of);
 }
 static const wchar_t *about_text(void) {
-    static wchar_t b[7000];
+    static wchar_t b[9000];
     b[0] = 0;
 #define AB(zhs, ens) wcscat(b, T(zhs, ens))
     AB(L"一、這個 AI 放大是怎麼做的\r\n"
@@ -1490,11 +1620,13 @@ static const wchar_t *about_text(void) {
     AB(L"三、對遊戲有什麼影響\r\n"
        L"  • 畫面更細緻（要用大一點的視窗才看得出來）。\r\n"
        L"  • 要多讀圖片，所以會用較多硬碟空間和記憶體；電腦較慢就選小一點的倍數。\r\n"
-       L"  • 遊戲中按 End 鍵可以隨時開關 AI 放大，和原圖比較。\r\n\r\n",
+       L"  • 遊戲中按 End 鍵可以隨時開關 AI 放大，和原圖比較。\r\n"
+       L"  • 新增 FPS 顯示：遊戲時間下方多一行「FPS 數字」。30 是 OEM 遊戲最高支援的速度，看到 30 就是滿速。\r\n\r\n",
        L"3. What does it change in the game?\r\n"
        L"  • The picture is sharper (you see it best in a large window).\r\n"
        L"  • More pictures are read, so it needs more disk space and memory; on a slower PC choose a smaller scale.\r\n"
-       L"  • In the game, the End key switches the AI upscale on and off at any time, to compare with the original.\r\n\r\n");
+       L"  • In the game, the End key switches the AI upscale on and off at any time, to compare with the original.\r\n"
+       L"  • New: an FPS line under the in-game clock. 30 is the highest speed the OEM game supports, so 30 means full speed.\r\n\r\n");
     AB(L"四、不會受影響的功能\r\n"
        L"  • 不連線，不攔截、不改任何網路封包；啟動 C 服／P 服 Launcher 的方法不變。\r\n"
        L"  • 不改遊戲規則：移動、戰鬥、物品、商店、視野格數都和原來一樣。\r\n"
@@ -1507,10 +1639,14 @@ static const wchar_t *about_text(void) {
        L"  • The files of the game itself are not modified; \"Remove\" restores the original state completely.\r\n\r\n");
     AB(L"五、為什麼防毒軟體會警告？\r\n"
        L"winmm.dll 是 Windows 系統檔案的名字（聲音功能）。本工具的做法是：在遊戲資料夾放一個同名的 winmm.dll，讓遊戲先載入它，它再把其他工作交還給系統真正的 winmm.dll（見上圖）。外掛和木馬也常用同樣的方法，所以防毒軟體看到「同名的系統檔＋攔截畫圖」就容易誤報。另外安裝程式沒有數位簽章、會從網路下載並解壓大檔、還會寫進遊戲資料夾，也會被當成可疑。\r\n"
-       L"解決方法：把遊戲資料夾（以及放安裝程式的資料夾）加入防毒軟體的「排除」清單，之後就可以如常使用。檔案有沒有被改過，可以用下載頁發佈說明裡的 SHA-256 核對。請只從官方下載頁取得。\r\n",
+       L"解決方法：把遊戲資料夾（以及放安裝程式的資料夾）加入防毒軟體的「排除」清單，之後就可以如常使用。檔案有沒有被改過，可以用下載頁發佈說明裡的 SHA-256 核對。請只從官方下載頁取得。\r\n\r\n"
+       L"六、自動更新\r\n"
+       L"每次開啟安裝程式時，它會自動到官方下載頁檢查更新：安裝程式本身（有新版會自動下載、核對 SHA-256 後替換自己，再重新開啟）、圖片資料和繪圖鉤子，並可在「最新版本新功能」按鈕看到新版的新功能。核對不符時不會替換，會保留原來的版本。沒有網路時會略過檢查，不影響使用。\r\n",
        L"5. Why does antivirus software warn?\r\n"
        L"winmm.dll is the name of a Windows system file (sound). This tool puts a file of the same name in the game folder, so the game loads it first, and it hands everything else back to the real winmm.dll of Windows (see the diagram). Cheats and trojans use the same trick, so an antivirus program that sees \"a system file name + watching the drawing\" easily gives a false alarm. The setup program is also not code-signed, downloads and unpacks big files and writes into the game folder, which looks suspicious too.\r\n"
-       L"What to do: add the game folder (and the folder of the setup program) to the exclusions of your antivirus program; then it works as usual. You can check that a file is unchanged with the SHA-256 in the release notes of the download page. Please get it from the official download page only.\r\n");
+       L"What to do: add the game folder (and the folder of the setup program) to the exclusions of your antivirus program; then it works as usual. You can check that a file is unchanged with the SHA-256 in the release notes of the download page. Please get it from the official download page only.\r\n\r\n"
+       L"6. Automatic updates\r\n"
+       L"Every time you open the installer it checks the official download page: the installer itself (a newer build is downloaded, checked with its SHA-256, replaces itself and restarts), the picture data and the drawing hook; the button \"What's new\" shows the news of the newest version. If a check does not match, nothing is replaced and the old version stays. Without a network the check is skipped and nothing else is affected.\r\n");
 #undef AB
     return b;
 }
@@ -1549,15 +1685,103 @@ static void open_about(void) {
     SendMessageW(hAboutWin, WM_SIZE, 0, MAKELPARAM(r.right, r.bottom));
 }
 
+/* ---- "What's new": the text of the release (fetched at start) or, offline, the text built into this program ---- */
+static HWND hNews, hNewsWin, hNewsEdit;
+static LRESULT CALLBACK news_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_SIZE:
+        if (hNewsEdit) MoveWindow(hNewsEdit, S(8), S(8), LOWORD(lp) - S(16), HIWORD(lp) - S(16), TRUE);
+        return 0;
+    case WM_DESTROY: hNewsWin = NULL; hNewsEdit = NULL; return 0;
+    }
+    return DefWindowProcW(w, m, wp, lp);
+}
+static void news_add_utf8(wchar_t *dst, int cap, const char *u) {   /* UTF-8 with LF or CRLF lines -> UTF-16 with CRLF, appended */
+    static wchar_t tmp[9100];
+    int n = MultiByteToWideChar(CP_UTF8, 0, u, -1, tmp, 9100);
+    if (n <= 0) return;
+    int len = (int)wcslen(dst);
+    for (int i = 0; tmp[i] && len < cap - 3; i++) {
+        if (tmp[i] == L'\r') continue;
+        if (tmp[i] == L'\n') dst[len++] = L'\r';
+        dst[len++] = tmp[i];
+    }
+    dst[len] = 0;
+}
+static const wchar_t *news_text(void) {
+    static wchar_t b[12000];
+    wchar_t line[300];
+    b[0] = 0;
+    swprintf(line, 300, T(L"你的安裝程式：第 %d 版。", L"Your installer: build %d."), INSTALLER_BUILD);
+    wcscat(b, line);
+    if (latest_build > INSTALLER_BUILD) {
+        swprintf(line, 300, T(L"網路上有第 %d 版（下次開啟會自動更新）。", L" A newer build %d is online (it updates itself the next time you start it)."), latest_build);
+        wcscat(b, line);
+    }
+    wcscat(b, L"\r\n");
+    for (int i = 0; i < 3; i++) {
+        if (!av_ver[i][0]) continue;
+        wchar_t w1[80], w2[80];
+        wide_of(av_ver[i], w1, 80);
+        wide_of(av_hook[i][0] ? av_hook[i] : av_ver[i], w2, 80);
+        swprintf(line, 300, T(L"x%d：最新資料 %ls，最新繪圖鉤子 %ls\r\n", L"x%d: newest data %ls, newest drawing hook %ls\r\n"), SCALES[i], w1, w2);
+        wcscat(b, line);
+    }
+    wcscat(b, L"\r\n");
+    const char *online = zh ? wn_zh : wn_en;
+    if (online[0]) { news_add_utf8(b, 12000, online); return b; }
+    wcscat(b, T(L"這一版的新功能\r\n"
+                L"  • 安裝程式啟動時會自動檢查更新：安裝程式本身（有新版會自動替換）、圖片資料、繪圖鉤子，並在這裡顯示最新版本的新功能。\r\n"
+                L"  • 遊戲時間下方多一行 FPS（常駐）。30 為 OEM 遊戲最高支援的速度，看到 30 就是滿速。\r\n"
+                L"  • 按 End 時，介面文字和聊天欄圖示也會一起切換。\r\n"
+                L"  • 修正下雨、下雪時，畫面一塊一塊短暫變回原圖的問題。\r\n"
+                L"  • 新增「這是什麼？」說明視窗和圖解、內置前後對照圖、多螢幕偵測（請把視窗移到你玩遊戲的螢幕）。\r\n"
+                L"  • 繪圖鉤子獨立成小檔案，以後更新鉤子只需下載約 0.1 MB。\r\n",
+                L"What is new in this version\r\n"
+                L"  • The installer checks for updates when it starts: itself (a newer version replaces it automatically), the picture data and the drawing hook, and shows the news of the newest version here.\r\n"
+                L"  • An FPS line under the in-game clock (always on). 30 is the highest speed the OEM game supports, so 30 means full speed.\r\n"
+                L"  • The End key also switches the interface texts and the chat-bar icons.\r\n"
+                L"  • Fixed: in rain and snow, parts of the screen showed the original picture for a moment.\r\n"
+                L"  • New \"What is this?\" window with a diagram, built-in before / after pictures, multi-monitor detection (move the window to the monitor you play on).\r\n"
+                L"  • The drawing hook is a small separate file; a hook update downloads only about 0.1 MB.\r\n"));
+    return b;
+}
+static void open_news(void) {
+    if (hNewsWin) { SetForegroundWindow(hNewsWin); return; }
+    static int registered = 0;
+    if (!registered) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.lpfnWndProc = news_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+        wc.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
+        wc.lpszClassName = L"F4UHDNews";
+        RegisterClassW(&wc);
+        registered = 1;
+    }
+    RECT r = { 0, 0, S(620), S(420) };
+    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    hNewsWin = CreateWindowExW(0, L"F4UHDNews", T(L"最新版本的新功能", L"What is new in the latest version"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, hMain, NULL, GetModuleHandleW(NULL), NULL);
+    hNewsEdit = CreateWindowExW(0, L"EDIT", news_text(), WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 0, 0, 10, 10, hNewsWin, NULL, GetModuleHandleW(NULL), NULL);
+    SendMessageW(hNewsEdit, WM_SETFONT, (WPARAM)hFont, TRUE);
+    SendMessageW(hNewsEdit, EM_SETSEL, 0, 0);
+    GetClientRect(hNewsWin, &r);
+    SendMessageW(hNewsWin, WM_SIZE, 0, MAKELPARAM(r.right, r.bottom));
+}
+
 static wchar_t rtext[3][420];
 static void apply_language(void) {
     if (hAboutWin) DestroyWindow(hAboutWin);   /* it is opened again in the new language */
-    SetWindowTextW(hAbout, T(L"這是什麼？說明與圖解：AI 放大怎麼做、改了什麼、為什麼防毒會警告", L"What is this? Explanation and diagram: how it works, what it changes, why antivirus warns"));
+    SetWindowTextW(hAbout, T(L"這是什麼？說明與圖解", L"What is this? Explanation and diagram"));
+    SetWindowTextW(hNews, T(L"最新版本新功能", L"What's new"));
+    if (hNewsWin) DestroyWindow(hNewsWin);
     wchar_t title[200];
     swprintf(title, 200, T(L"F4U AI HD 畫質安裝程式%ls", L"F4U AI HD setup%ls"), is_elevated() ? T(L" － 系統管理員", L" - administrator") : L"");
     SetWindowTextW(hMain, title);
-    SetWindowTextW(hSupport, T(L"適用於 OEM 原裝客戶端。使用 HD 畫質不會改變你原來啟動 C 服／P 服 Launcher 的方法，目前已經測試可以在 C 服、P 服運行。進遊戲後按 End 鍵，可以隨時開關 AI 放大（用來和原圖比較）。",
-                               L"For the OEM original client. Using the HD picture does not change how you start the C or P server launcher; it has been tested on the C and P servers. In the game, press the End key to switch the AI upscale on and off (to compare with the original)."));
+    SetWindowTextW(hSupport, T(L"適用於 OEM 原裝客戶端。使用 HD 畫質不會改變你原來啟動 C 服／P 服 Launcher 的方法，目前已經測試可以在 C 服、P 服運行。進遊戲後按 End 鍵，可以隨時開關 AI 放大（用來和原圖比較）。新增 FPS 顯示，30 為 OEM 遊戲最高支援的速度。",
+                               L"For the OEM original client. Using the HD picture does not change how you start the C or P server launcher; it has been tested on the C and P servers. In the game, press the End key to switch the AI upscale on and off (to compare with the original). New: an FPS display; 30 is the highest speed the OEM game supports."));
     SetWindowTextW(hPreview, T(L"預覽效果…", L"Preview..."));
     update_screen_ui();
     SetWindowTextW(hStep2, T(L"步驟 2：選擇畫質倍數。HD 畫面是 800×600 的遊戲畫面乘上倍數，螢幕（或遊戲視窗）的高度愈接近，畫面愈清楚；倍數太大只會變慢。建議的已先選好，你可以改選：",
@@ -1592,6 +1816,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         case ID_CHECK: if (!busy) start_check(); break;
         case ID_PREVIEW: open_preview(); break;
         case ID_ABOUT: open_about(); break;
+        case ID_NEWS: open_news(); break;
         case ID_LANG:
             if (HIWORD(wp) == CBN_SELCHANGE) {
                 zh = SendMessageW(hLang, CB_GETCURSEL, 0, 0) == 0;
@@ -1632,6 +1857,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_DISPLAYCHANGE:
         if (read_screen()) screen_changed();
         return 0;
+    case WM_STARTCHECK: if (!busy) start_startup(); return 0;
     case WM_PROGRESS: SendMessageW(hBar, PBM_SETPOS, wp, 0); return 0;
     case WM_AUTO:
         start(auto_action == 1 ? do_install : auto_action == 2 ? do_remove : do_verify);
@@ -1642,7 +1868,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         if (auto_quit) { PostMessageW(w, WM_CLOSE, 0, 0); }
         EnableWindow(hInstall, TRUE); EnableWindow(hRemove, TRUE); EnableWindow(hVerify, TRUE); EnableWindow(hBrowse, TRUE);
         for (int i = 0; i < 3; i++) EnableWindow(hRadio[i], TRUE);
-        SendMessageW(hBar, PBM_SETPOS, wp ? 1000 : 0, 0);
+        SendMessageW(hBar, PBM_SETPOS, (wp && !lp) ? 1000 : 0, 0);   /* lp = 1: the quiet end of the start-up check */
         EnableWindow(hCheck, TRUE);
         update_buttons_text();
         update_status();
@@ -1669,10 +1895,19 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
         else if (!_wcsicmp(argv[i], L"/quit")) auto_quit = 1;
         else if (!_wcsicmp(argv[i], L"/preview")) open_prev = 1;
         else if (!_wcsicmp(argv[i], L"/about")) open_abt = 1;
+        else if (!_wcsicmp(argv[i], L"/noupdate")) no_update = 1;
+        else if (!_wcsicmp(argv[i], L"/updated")) was_updated = 1;
         else if (!_wcsnicmp(argv[i], L"/scale:", 7)) force_scale = _wtoi(argv[i] + 7);
         else if (!_wcsnicmp(argv[i], L"/source:", 8)) wcsncpy(baseurl, argv[i] + 8, 500);
         else if (argv[i][0] != L'/') { wcsncpy(argpath, argv[i], MAX_PATH - 1); argpath[MAX_PATH - 1] = 0; }
     }
+    {   /* the arguments for the new copy after a self-update: this command line without the program name and without /updated */
+        wcsncpy(g_cmdargs, cmd ? cmd : L"", 999);
+        g_cmdargs[999] = 0;
+        wchar_t *u = wcsstr(g_cmdargs, L"/updated");
+        if (u) memmove(u, u + 8, (wcslen(u + 8) + 1) * sizeof(wchar_t));
+    }
+    CloseHandle(CreateThread(NULL, 0, cleanup_old, NULL, 0, NULL));   /* a previous self-update left the old program as .old (still running for a moment: retried) */
     SetProcessDPIAware();   /* no manifest resource: the MinGW runtime already embeds one, so the scale is set here and the layout is multiplied by S() */
     {   /* the language the user chose last time (Traditional Chinese is the default; /en forces English) */
         HKEY k;
@@ -1734,7 +1969,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
     SendMessageW(hLang, CB_ADDSTRING, 0, (LPARAM)L"English");
     SendMessageW(hLang, CB_SETCURSEL, zh ? 0 : 1, 0);
     hPreview = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 466, 42, 120, 28, ID_PREVIEW);
-    hAbout = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 14, 76, 572, 28, ID_ABOUT);
+    hAbout = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 14, 76, 400, 28, ID_ABOUT);
+    hNews = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 422, 76, 164, 28, ID_NEWS);
     hScreen = mk(L"STATIC", L"", SS_NOPREFIX, 14, 78 + 34, 572, 20 + 28, ID_SCREEN);
     hStep2 = mk(L"STATIC", L"", 0, 14, 102 + dy, 572, 52, ID_HOW);
     for (int i = 0; i < 3; i++) hRadio[i] = mk(L"BUTTON", L"", BS_AUTORADIOBUTTON | BS_MULTILINE | WS_TABSTOP | (i == 0 ? WS_GROUP : 0), 24, 158 + dy + i * 48, 562, 44, ID_RA + i);
@@ -1785,6 +2021,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
     ShowWindow(hMain, show);
     if (open_prev) PostMessageW(hMain, WM_COMMAND, MAKEWPARAM(ID_PREVIEW, BN_CLICKED), 0);
     if (open_abt) PostMessageW(hMain, WM_COMMAND, MAKEWPARAM(ID_ABOUT, BN_CLICKED), 0);
+    if (!auto_action && !no_update && baseurl[0]) PostMessageW(hMain, WM_STARTCHECK, 0, 0);
     if (auto_action) PostMessageW(hMain, WM_AUTO, 0, 0);
     update_buttons_text();   /* the text of the install button (download or copy) */
     SetTimer(hMain, 1, 5000, NULL);
