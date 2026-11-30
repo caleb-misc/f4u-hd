@@ -262,11 +262,12 @@ static int http_open(const wchar_t *url, ULONGLONG from, HINTERNET *hc, HINTERNE
     return 1;
 }
 
+static int http_quiet = 0;   /* 1: a missing optional file (the drawing hook of an older release) is not reported */
 static char *http_text(const wchar_t *url) {
     HINTERNET c, r;
     DWORD st;
-    if (!http_open(url, 0, &c, &r, &st)) { logline(L"HTTP: cannot connect (error %lu): %ls", GetLastError(), url); return NULL; }
-    if (st != 200) { logline(L"HTTP: answer %lu: %ls", st, url); WinHttpCloseHandle(r); WinHttpCloseHandle(c); return NULL; }
+    if (!http_open(url, 0, &c, &r, &st)) { if (!http_quiet) logline(L"HTTP: cannot connect (error %lu): %ls", GetLastError(), url); return NULL; }
+    if (st != 200) { if (!http_quiet) logline(L"HTTP: answer %lu: %ls", st, url); WinHttpCloseHandle(r); WinHttpCloseHandle(c); return NULL; }
     char *b = (char *)malloc(1 << 20);
     size_t n = 0;
     DWORD got;
@@ -424,6 +425,70 @@ static int load_source(int sc) {
     return 0;
 }
 
+/* ---- the drawing hook as a small separate file (since the hook version v44r1) ----
+ * The volumes of a release hold winmm.dll as it was when they were made. A newer hook is published as two small files per scale, hook_x<N>.json (version, file, size, sha256) and the DLL itself, and
+ * replaces winmm.dll after the volumes were unpacked; if the pictures of the installed version are current, an update downloads only these (about 0.1 MB). The marker keeps "hook <version>" and "hooksha <sha256>"
+ * so that "Verify files" knows the hash of the DLL that was installed. */
+static char hk_ver[64] = "", hk_file[120] = "", hk_hash[65] = "";
+static ULONGLONG hk_size = 0;
+static int hk_local = 0;
+static char avail_hook[64] = "";
+static int avail_hook_scale = 0;
+static char inst_hook[64] = "", inst_hooksha[65] = "";   /* what do_install is installing (written to the marker) */
+
+static int json_str(const char *j, const char *key, char *out, int n) {
+    char k[40];
+    snprintf(k, sizeof k, "\"%s\":", key);
+    const char *p = strstr(j, k);
+    if (!p) return 0;
+    p = strchr(p + strlen(k), '"');
+    if (!p) return 0;
+    p++;
+    int i = 0;
+    while (*p && *p != '"' && i < n - 1) out[i++] = *p++;
+    out[i] = 0;
+    return i > 0;
+}
+static int parse_hook(const char *j) {
+    hk_ver[0] = hk_file[0] = hk_hash[0] = 0;
+    hk_size = 0;
+    if (!json_str(j, "hook", hk_ver, 64) || !json_str(j, "file", hk_file, 120) || !json_str(j, "sha256", hk_hash, 65)) return 0;
+    const char *z = strstr(j, "\"size\":");
+    hk_size = z ? _strtoui64(z + 7, NULL, 10) : 0;
+    return strlen(hk_hash) == 64 && hk_size > 0 && !strchr(hk_file, '\\') && !strchr(hk_file, '/');
+}
+/* hook_x<scale>.json next to this program, else (online = 1) at the download address; 0 when there is none (an older release) */
+static int load_hook(int sc, int online) {
+    wchar_t nm[80], p[MAX_PATH];
+    swprintf(nm, 80, L"hook_x%d.json", sc);
+    hk_local = 0;
+    join(p, pkg, nm);
+    char *j = read_file_text(p);
+    if (j) { int ok = parse_hook(j); free(j); if (ok) { hk_local = 1; return 1; } }
+    if (online && baseurl[0]) {
+        wchar_t u[1200];
+        url_of(u, 1200, nm);
+        if (!u[0]) return 0;
+        http_quiet = 1;
+        j = http_text(u);
+        http_quiet = 0;
+        if (j) { int ok = parse_hook(j); free(j); if (ok) return 1; }
+    }
+    return 0;
+}
+static void marker_hook(const wchar_t *d, char *hv, char *hs) {
+    wchar_t p[MAX_PATH];
+    join(p, d, L"f4u_hd\\INSTALLED_BY_HD.txt");
+    char *t = read_file_text(p);
+    hv[0] = hs[0] = 0;
+    if (!t) return;
+    const char *v = strstr(t, "\nhook ");
+    if (v) { v += 6; int n = 0; while (*v && *v != '\r' && *v != '\n' && n < 60) hv[n++] = *v++; hv[n] = 0; }
+    const char *s = strstr(t, "\nhooksha ");
+    if (s) { s += 9; int n = 0; while (*s && *s != '\r' && *s != '\n' && n < 64) hs[n++] = *s++; hs[n] = 0; }
+    free(t);
+}
+
 static void marker_text(const wchar_t *d, wchar_t *out, int n) {
     wchar_t p[MAX_PATH];
     join(p, d, L"f4u_hd\\INSTALLED_BY_HD.txt");
@@ -488,6 +553,14 @@ static int available_version(int sc, char *ver) {
     return 0;
 }
 
+/* an online check found a newer drawing hook for this scale than the installed one (the hook version, or else the version of the volumes it came with) */
+static int hook_newer(int sc, const char *iver, const wchar_t *d) {
+    char hv[64], hs[65];
+    if (!sc || avail_hook_scale != sc || !avail_hook[0]) return 0;
+    marker_hook(d, hv, hs);
+    return ver_cmp(hv[0] ? hv : iver, avail_hook) < 0;
+}
+
 static void update_status(void) {
     wchar_t d[MAX_PATH], msg[1200], w1[80], w2[80];
     cleaned_path(d);
@@ -509,7 +582,8 @@ static void update_status(void) {
             wcscat(msg, l2);
             if (has && isc == sc) {
                 int c = iver[0] ? ver_cmp(iver, aver) : -1;
-                wcscat(msg, c < 0 ? T(L" → 有新版本，按「更新」就會換成新版", L" -> a newer version is available; press Update") : c == 0 ? T(L" → 已是最新版", L" -> up to date") : T(L" → 已安裝的版本比較新", L" -> the installed version is newer"));
+                int hn = c == 0 && hook_newer(sc, iver, d);
+                wcscat(msg, c < 0 ? T(L" → 有新版本，按「更新」就會換成新版", L" -> a newer version is available; press Update") : c == 0 ? (hn ? T(L" → 圖片已是最新；有新版繪圖鉤子（很小的檔案），按「更新」", L" -> pictures up to date; a newer drawing hook (small file) is available; press Update") : T(L" → 已是最新版", L" -> up to date")) : T(L" → 已安裝的版本比較新", L" -> the installed version is newer"));
             } else if (has) {
                 swprintf(l2, 400, T(L" → 按「安裝」會把 x%d 換成 x%d", L" -> Install will switch x%d to x%d"), isc, sc);
                 wcscat(msg, l2);
@@ -771,11 +845,69 @@ static int install_remote(void) {
     return 1;
 }
 
+/* puts the drawing hook described by hk_* (see load_hook) in place of the game folder's winmm.dll: downloaded, or copied when the two files lie next to this program; size and SHA-256 are checked first */
+static int install_hook(void) {
+    wchar_t wf[120], wv[80], tmp[MAX_PATH], dst[MAX_PATH], dld[MAX_PATH], url[1200];
+    char hex[65];
+    MultiByteToWideChar(CP_UTF8, 0, hk_file, -1, wf, 120);
+    wide_of(hk_ver, wv, 80);
+    join(dld, gamedir, L"f4u_hd\\_download");
+    make_dirs(dld);
+    CreateDirectoryW(dld, NULL);
+    join(tmp, dld, wf);
+    if (hk_local) {
+        wchar_t src[MAX_PATH];
+        join(src, pkg, wf);
+        if (file_size(src) != hk_size || !sha256_file(src, hex, NULL, 0) || _stricmp(hex, hk_hash)) { logline(T(L"繪圖鉤子檔 %ls 不存在或內容不對。", L"The drawing hook file %ls is missing or wrong."), wf); return 0; }
+        if (!CopyFileW(src, tmp, FALSE)) { logline(T(L"無法複製 %ls（錯誤 %lu）", L"Cannot copy %ls (error %lu)"), wf, GetLastError()); return 0; }
+    } else {
+        ULONGLONG done = 0;
+        url_of(url, 1200, wf);
+        if (!url[0]) { logline(T(L"找不到繪圖鉤子檔 %ls。", L"The drawing hook file %ls was not found."), wf); return 0; }
+        logline(T(L"下載繪圖鉤子 %ls（%ls，%.2f MB）", L"Downloading the drawing hook %ls (%ls, %.2f MB)"), wf, wv, hk_size / 1e6);
+        if (!download_file(url, tmp, hk_size, hk_hash, wf, &done, hk_size)) return 0;
+    }
+    join(dst, gamedir, L"winmm.dll");
+    SetFileAttributesW(dst, FILE_ATTRIBUTE_NORMAL);
+    if (file_exists(dst) && !DeleteFileW(dst)) { logline(T(L"無法換掉 winmm.dll，遊戲還在執行嗎？", L"Could not replace winmm.dll. Is the game still running?")); return 0; }
+    if (!MoveFileW(tmp, dst)) { logline(T(L"無法完成 winmm.dll（錯誤 %lu）", L"Cannot finish winmm.dll (error %lu)"), GetLastError()); return 0; }
+    RemoveDirectoryW(dld);   /* only when empty */
+    strcpy(inst_hook, hk_ver);
+    strcpy(inst_hooksha, hk_hash);
+    logline(T(L"繪圖鉤子已更新：%ls", L"Drawing hook updated: %ls"), wv);
+    return 1;
+}
+
+static void write_marker(const wchar_t *mk, int sc, const char *ver) {
+    FILE *f = _wfopen(mk, L"wb");
+    if (!f) return;
+    fprintf(f, "F4U AI HD scale x%d\r\nversion %s\r\n", sc, ver);
+    if (inst_hook[0]) fprintf(f, "hook %s\r\nhooksha %s\r\n", inst_hook, inst_hooksha);
+    fclose(f);
+}
+
 static DWORD WINAPI do_install(LPVOID _) {
     wchar_t src[MAX_PATH], dst[MAX_PATH], bak[MAX_PATH], mk[MAX_PATH];
     int ok = 0;
     if (game_running()) { logline(T(L"請先關閉遊戲。", L"Close the game first.")); goto end; }
     if (!load_source(scale)) goto end;
+    inst_hook[0] = inst_hooksha[0] = 0;
+    {   /* the pictures of the installed version are current: only a newer drawing hook (a small file) is needed */
+        int isc = 0;
+        char iv[64], ihv[64], ihs[65];
+        int has = marker_info(gamedir, &isc, iv);
+        marker_hook(gamedir, ihv, ihs);
+        if (has && isc == scale && iv[0] && !ver_cmp(iv, pkgver) && load_hook(scale, remote == 1) && ver_cmp(ihv[0] ? ihv : iv, hk_ver) < 0) {
+            wchar_t m2[MAX_PATH];
+            join(m2, gamedir, L"f4u_hd\\INSTALLED_BY_HD.txt");
+            logline(T(L"圖片已是最新版，只更新繪圖鉤子（很小的檔案）。", L"The pictures are up to date; only the drawing hook (a small file) is updated."));
+            if (!install_hook()) goto end;
+            write_marker(m2, scale, iv);
+            logline(T(L"更新完成。照平常啟動遊戲。", L"Updated. Start the game as usual."));
+            ok = 1;
+            goto end;
+        }
+    }
     join(mk, gamedir, L"f4u_hd\\INSTALLED_BY_HD.txt");
     join(dst, gamedir, L"winmm.dll");
     join(bak, gamedir, L"winmm.dll.hd_backup");
@@ -830,10 +962,8 @@ static DWORD WINAPI do_install(LPVOID _) {
             }
         }
     }
-    {
-        FILE *f = _wfopen(mk, L"wb");
-        if (f) { fprintf(f, "F4U AI HD scale x%d\r\nversion %s\r\n", scale, pkgver); fclose(f); }
-    }
+    if (remote && load_hook(scale, remote == 1) && !install_hook()) logline(T(L"新版繪圖鉤子沒有裝成，會留用分卷檔裡的版本（之後可以按「更新」再試）。", L"The newer drawing hook was not installed; the one from the volumes stays (press Update to try again later)."));
+    write_marker(mk, scale, pkgver);
     logline(T(L"安裝完成。照平常啟動遊戲；End 鍵開關 HD。", L"Installed. Start the game as usual; the End key switches HD on and off."));
     ok = 1;
 end:
@@ -866,6 +996,8 @@ static DWORD WINAPI do_verify(LPVOID _) {
     int bad = 0, n = 0, ok = 0;
     ULONGLONG done = 0, total = 0;
     if (!load_source(scale)) goto end;
+    char ihv[64], ihs[65];
+    marker_hook(gamedir, ihv, ihs);   /* a drawing hook installed later than the volumes: its hash is in the marker */
     for (int i = 0; i < nitems; i++) if (wcscmp(items[i].rel, L"f4u_hd\\options.txt")) total += items[i].size;
     if (!total) total = 1;
     logline(T(L"檢查中（要幾分鐘）……", L"Checking (a few minutes) ..."));
@@ -877,7 +1009,7 @@ static DWORD WINAPI do_verify(LPVOID _) {
         n++;
         if (!file_exists(p)) { logline(T(L"缺少：%ls", L"MISSING: %ls"), items[i].rel); bad++; continue; }
         if (!sha256_file(p, hex, &done, total)) { logline(T(L"無法讀取：%ls", L"Cannot read: %ls"), items[i].rel); bad++; continue; }
-        if (_stricmp(hex, items[i].hash)) { logline(T(L"不一致：%ls", L"DIFFERENT: %ls"), items[i].rel); bad++; }
+        if (_stricmp(hex, !wcscmp(items[i].rel, L"winmm.dll") && ihs[0] ? ihs : items[i].hash)) { logline(T(L"不一致：%ls", L"DIFFERENT: %ls"), items[i].rel); bad++; }
     }
     logline(T(L"檢查了 %d 個檔案，有問題的：%d", L"Checked %d files, problems: %d"), n, bad);
     ok = bad == 0;
@@ -945,6 +1077,14 @@ static DWORD WINAPI do_check(LPVOID _) {
             wchar_t w[80];
             wide_of(avail_ver, w, 80);
             logline(T(L"網路上 x%d 的最新版本：%ls", L"Latest online version of x%d: %ls"), scale, w);
+            avail_hook_scale = 0;
+            avail_hook[0] = 0;
+            if (load_hook(scale, 1)) {
+                strcpy(avail_hook, hk_ver);
+                avail_hook_scale = scale;
+                wide_of(hk_ver, w, 80);
+                logline(T(L"網路上 x%d 的最新繪圖鉤子：%ls", L"Latest online drawing hook of x%d: %ls"), scale, w);
+            }
             ok = 1;
         } else logline(T(L"無法從下載網址取得版本：%ls", L"Could not get the version from the download address: %ls"), baseurl);
         free(j);
@@ -1196,7 +1336,7 @@ static void update_buttons_text(void) {
     const wchar_t *cap = T(L"安裝", L"Install");
     if (has && isc == sc && src) {
         int c = iver[0] ? ver_cmp(iver, aver) : -1;
-        cap = c < 0 ? (src == 2 ? T(L"更新（下載）", L"Update (download)") : T(L"更新", L"Update")) : c == 0 ? T(L"重新安裝", L"Reinstall") : T(L"安裝", L"Install");
+        cap = c < 0 ? (src == 2 ? T(L"更新（下載）", L"Update (download)") : T(L"更新", L"Update")) : c == 0 ? (hook_newer(sc, iver, d) ? T(L"更新鉤子（很小）", L"Update hook (small)") : T(L"重新安裝", L"Reinstall")) : T(L"安裝", L"Install");
     } else if (sc && !src && baseurl[0]) cap = T(L"下載並安裝", L"Download and install");
     else if (sc && src == 2) cap = T(L"下載並安裝", L"Download and install");
     SetWindowTextW(hInstall, cap);
