@@ -37,7 +37,7 @@ enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID
 #define WM_STARTCHECK (WM_APP + 5)
 /* The build number of this installer: the release has F4U_HD_installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
 #ifndef INSTALLER_BUILD
-#define INSTALLER_BUILD 6
+#define INSTALLER_BUILD 7
 #endif
 #define MAXFILES 64
 
@@ -1261,6 +1261,12 @@ end:
 /* "Verify files" without the marker: which scale's pictures and which drawing hook are in the game folder. The active scale is the one whose hook is winmm.dll (the hook is made per scale);
    pictures of other scales may be on disk too. Reads every scale's manifest and hook json (local or online) and compares file sizes, and the SHA-256 of winmm.dll with the published hooks and
    with the winmm.dll inside each scale's package. Returns the scale whose hook is installed (0 = none / unknown) and the hash of that hook in `wm_ok` (what a verify of winmm.dll accepts). */
+static const wchar_t *pkgver_w(void) {
+    static wchar_t w[80];
+    wide_of(pkgver, w, 80);
+    return pkgver[0] ? w : L"?";
+}
+
 static int detect_installed(char *wm_ok) {
     wchar_t p[MAX_PATH];
     char wh[65] = "";
@@ -1293,6 +1299,17 @@ static int detect_installed(char *wm_ok) {
         if (!same && !file_exists(p)) logline(T(L"x%d：沒有圖片。", L"x%d: no pictures."), sc);
         else if (same == tot) logline(T(L"x%d：圖片齊全（%d 個檔案，大小都相符）。", L"x%d: pictures complete (%d files, all sizes match)."), sc, tot);
         else logline(T(L"x%d：圖片 %d / %d 個檔案的大小與發布版相符。", L"x%d: %d of %d picture files have the size of the release."), sc, same, tot);
+        if (same || file_exists(p)) {   /* the picture data version of this scale: its x<N>_COMPLETE.txt record, else the install marker if it names this scale */
+            char rv[64], mv[64];
+            int msc = 0, hasrec = scale_record_ver(gamedir, sc, rv) && rv[0];
+            if (!hasrec && marker_info(gamedir, &msc, mv) && msc == sc && mv[0]) { strcpy(rv, mv); hasrec = 1; }
+            wchar_t w2[80];
+            wide_of(rv, w2, 80);
+            if (!hasrec) logline(T(L"x%d：資料版本不明（沒有記錄，舊安裝或不是用本程式裝的）；網路上最新是 %ls。", L"x%d: picture data version unknown (no record: an older install or not installed by this program); the newest online is %ls."), sc, pkgver_w());
+            else if (pkgver[0] && !ver_cmp(rv, pkgver)) logline(T(L"x%d：資料版本 %ls（已是最新）。", L"x%d: picture data version %ls (up to date)."), sc, w2);
+            else if (pkgver[0]) logline(T(L"x%d：資料版本 %ls；網路上最新是 %ls，可以按「更新」。", L"x%d: picture data version %ls; the newest online is %ls (press Update)."), sc, w2, pkgver_w());
+            else logline(T(L"x%d：資料版本 %ls。", L"x%d: picture data version %ls."), sc, w2);
+        }
         if (hook_is) logline(T(L"x%d：winmm.dll 就是 x%d 的已發布繪圖鉤子 %ls  ← 目前使用的倍數", L"x%d: winmm.dll is the published x%d drawing hook %ls  <- the scale in use"), sc, sc, w1);
         else if (pkg_is) logline(T(L"x%d：winmm.dll 是 x%d 套件內的繪圖鉤子（舊版）  ← 目前使用的倍數", L"x%d: winmm.dll is the drawing hook inside the x%d package (older)  <- the scale in use"), sc, sc);
     }
