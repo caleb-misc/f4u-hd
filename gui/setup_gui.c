@@ -37,7 +37,7 @@ enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID
 #define WM_STARTCHECK (WM_APP + 5)
 /* The build number of this installer: the release has F4U_HD_installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
 #ifndef INSTALLER_BUILD
-#define INSTALLER_BUILD 3
+#define INSTALLER_BUILD 4
 #endif
 #define MAXFILES 64
 
@@ -583,6 +583,57 @@ static int hook_newer(int sc, const char *iver, const wchar_t *d) {
     return ver_cmp(hv[0] ? hv : iver, av_hook[si]) < 0;
 }
 
+/* f4u_hd\x<scale>_COMPLETE.txt: written when the pictures of that scale were installed completely ("version v43r1"). It is what lets the program switch back to a scale whose
+   pictures are still on disk without downloading them again. */
+static ULONGLONG file_size(const wchar_t *p);
+static int sha256_file(const wchar_t *p, char *hex, ULONGLONG *doneall, ULONGLONG total);
+
+static void scale_record_path(wchar_t *out, const wchar_t *d, int sc) {
+    wchar_t rel[80];
+    swprintf(rel, 80, L"f4u_hd\\x%d_COMPLETE.txt", sc);
+    join(out, d, rel);
+}
+
+static void scale_record_write(int sc, const char *ver) {
+    wchar_t p[MAX_PATH];
+    scale_record_path(p, gamedir, sc);
+    FILE *f = _wfopen(p, L"wb");
+    if (!f) return;
+    fprintf(f, "F4U AI HD scale x%d complete\r\nversion %s\r\n", sc, ver);
+    fclose(f);
+}
+
+static int scale_record_ver(const wchar_t *d, int sc, char *ver) {
+    wchar_t p[MAX_PATH];
+    scale_record_path(p, d, sc);
+    char *t = read_file_text(p);
+    ver[0] = 0;
+    if (!t) return 0;
+    const char *v = strstr(t, "version ");
+    if (v) { int n = 0; v += 8; while (*v && *v != '\r' && *v != '\n' && n < 60) ver[n++] = *v++; ver[n] = 0; }
+    free(t);
+    return 1;
+}
+
+/* the pictures of the loaded package (items[]) are all in the game folder with the right size, and with the right SHA-256 when `hash` is set; winmm.dll (the drawing hook is a
+   separate matter) and options.txt (the player's own) are left out. */
+static int scale_files_ok(int hash) {
+    ULONGLONG total = 0, done = 0;
+    for (int i = 0; i < nitems; i++) if (wcscmp(items[i].rel, L"winmm.dll") && wcscmp(items[i].rel, L"f4u_hd\\options.txt")) total += items[i].size;
+    if (!total) total = 1;
+    for (int i = 0; i < nitems; i++) {
+        wchar_t p[MAX_PATH];
+        char hex[65];
+        if (!wcscmp(items[i].rel, L"winmm.dll") || !wcscmp(items[i].rel, L"f4u_hd\\options.txt")) continue;
+        join(p, gamedir, items[i].rel);
+        if (file_size(p) != items[i].size) return 0;
+        if (hash) {
+            if (!sha256_file(p, hex, &done, total) || _stricmp(hex, items[i].hash)) return 0;
+        }
+    }
+    return 1;
+}
+
 static void update_status(void) {
     wchar_t d[MAX_PATH], msg[1200], w1[80], w2[80];
     cleaned_path(d);
@@ -607,7 +658,9 @@ static void update_status(void) {
                 int hn = c == 0 && hook_newer(sc, iver, d);
                 wcscat(msg, c < 0 ? T(L" → 有新版本，按「更新」就會換成新版", L" -> a newer version is available; press Update") : c == 0 ? (hn ? T(L" → 圖片已是最新；有新版繪圖鉤子（很小的檔案），按「更新」", L" -> pictures up to date; a newer drawing hook (small file) is available; press Update") : T(L" → 已是最新版", L" -> up to date")) : T(L" → 已安裝的版本比較新", L" -> the installed version is newer"));
             } else if (has) {
-                swprintf(l2, 400, T(L" → 按「安裝」會把 x%d 換成 x%d", L" -> Install will switch x%d to x%d"), isc, sc);
+                char rv[64];
+                if (scale_record_ver(d, sc, rv)) swprintf(l2, 400, T(L" → 按「安裝」會把 x%d 換成 x%d（這裡已有 x%d 的圖片，只換繪圖鉤子，不用重新下載）", L" -> Install will switch x%d to x%d (the x%d pictures are already here: only the drawing hook is replaced, nothing is downloaded again)"), isc, sc, sc);
+                else swprintf(l2, 400, T(L" → 按「安裝」會把 x%d 換成 x%d（若這裡已有 x%d 的完整圖片，會先核對，不用重新下載）", L" -> Install will switch x%d to x%d (if complete x%d pictures are already here they are checked first and not downloaded again)"), isc, sc, sc);
                 wcscat(msg, l2);
             }
         } else if (sc && baseurl[0]) wcscat(msg, T(L"\n可安裝的版本：還不知道，按「檢查更新」向網路查詢。", L"\nAvailable version: not known yet; press Check for updates to ask the network."));
@@ -925,6 +978,7 @@ static DWORD WINAPI do_install(LPVOID _) {
             logline(T(L"圖片已是最新版，只更新繪圖鉤子（很小的檔案）。", L"The pictures are up to date; only the drawing hook (a small file) is updated."));
             if (!install_hook()) goto end;
             write_marker(m2, scale, iv);
+            scale_record_write(scale, iv);
             logline(T(L"更新完成。照平常啟動遊戲。", L"Updated. Start the game as usual."));
             ok = 1;
             goto end;
@@ -942,6 +996,22 @@ static DWORD WINAPI do_install(LPVOID _) {
         if (file_exists(bak)) { logline(T(L"已有一個不是我們的 winmm.dll，而且備份檔 winmm.dll.hd_backup 也已存在。請先自行處理。", L"There is a winmm.dll that is not ours and a winmm.dll.hd_backup already. Sort that out first.")); goto end; }
         if (!MoveFileW(dst, bak)) { logline(T(L"無法備份原有的 winmm.dll。", L"Could not back up the existing winmm.dll.")); goto end; }
         logline(T(L"原有的 winmm.dll 已備份為 winmm.dll.hd_backup", L"The existing winmm.dll was kept as winmm.dll.hd_backup"));
+    }
+    if (remote == 1) {   /* the pictures of this scale are already on disk (the other scale was in use, or an older install): no download, only the drawing hook */
+        char rv[64];
+        int rec = scale_record_ver(gamedir, scale, rv);
+        logline(T(L"檢查這裡是否已有 x%d 的完整圖片……", L"Checking whether the complete x%d pictures are already here ..."), scale);
+        int have = rec ? (rv[0] && !ver_cmp(rv, pkgver) && scale_files_ok(0)) : scale_files_ok(1);
+        if (have && load_hook(scale, 1)) {
+            logline(T(L"x%d 的圖片已經在這裡，不用重新下載，只換繪圖鉤子。", L"The x%d pictures are already here: nothing is downloaded, only the drawing hook is replaced."), scale);
+            if (!install_hook()) goto end;
+            write_marker(mk, scale, pkgver);
+            scale_record_write(scale, pkgver);
+            logline(T(L"已切換到 x%d。照平常啟動遊戲；End 鍵開關 HD。", L"Switched to x%d. Start the game as usual; the End key switches HD on and off."), scale);
+            ok = 1;
+            goto end;
+        }
+        logline(T(L"沒有完整的 x%d 圖片，會下載。", L"No complete x%d pictures here; they will be downloaded."), scale);
     }
     /* disk space: what still has to be copied or downloaded */
     ULONGLONG need = 0;
@@ -986,6 +1056,7 @@ static DWORD WINAPI do_install(LPVOID _) {
     }
     if (remote && load_hook(scale, remote == 1) && !install_hook()) logline(T(L"新版繪圖鉤子沒有裝成，會留用分卷檔裡的版本（之後可以按「更新」再試）。", L"The newer drawing hook was not installed; the one from the volumes stays (press Update to try again later)."));
     write_marker(mk, scale, pkgver);
+    scale_record_write(scale, pkgver);
     logline(T(L"安裝完成。照平常啟動遊戲；End 鍵開關 HD。", L"Installed. Start the game as usual; the End key switches HD on and off."));
     ok = 1;
 end:
