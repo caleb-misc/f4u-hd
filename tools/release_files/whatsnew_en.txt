@@ -1,4 +1,5 @@
-What is new in this version (installer build 9, drawing hook v45r1)
+What is new in this version (installer build 9, drawing hook v45r2)
+  • Drawing hook v45r2: the number of drawing threads never exceeds the cores the game may really use. If a launcher (for example cnc-ddraw's singlecpu) limits the game to one core, the hook uses one thread instead of creating threads that only slow it down.
   • When a newer drawing hook exists, a red bold notice appears together with a button of its own, "Update hook (small)" (only about 0.1 MB); it works whichever scale is chosen.
   • Drawing hook v45r1: `f4u_blitlog\summary.txt` gets `[dip]` lines: when the FPS briefly falls below 27, the time each stage (ground, effects and characters, compose, overlay) took, the CPU load and more are written down, to find the cause of a slowdown.
   • `f4u_hd\options.txt` gets `threads=N` (threads used for drawing; 0 = the hook decides). The installer writes a default for the number of processors of your PC; you may change it.
