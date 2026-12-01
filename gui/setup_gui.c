@@ -37,7 +37,7 @@ enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID
 #define WM_STARTCHECK (WM_APP + 5)
 /* The build number of this installer: the release has F4U_HD_installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
 #ifndef INSTALLER_BUILD
-#define INSTALLER_BUILD 5
+#define INSTALLER_BUILD 6
 #endif
 #define MAXFILES 64
 
@@ -1090,6 +1090,174 @@ end:
     return 0;
 }
 
+/* ---- Remove with more than one scale on disk: keep the scale in use, remove the ticked others ----
+ * The scale in use = the scale whose published drawing hook is winmm.dll (else the scale in the install marker); the marker's scale is kept too. Only f4u_hd\x<N> (and its x<N>_COMPLETE.txt) of ticked
+ * scales are deleted; nothing else is touched. /trim:18+36 does the same without the dialog (for tests and for the administrator restart). */
+static int trim_sel[3];                     /* the scales to remove (dialog or /trim:) */
+
+static ULONGLONG tree_size(const wchar_t *dir) {
+    ULONGLONG t = 0;
+    wchar_t pat[MAX_PATH];
+    join(pat, dir, L"*");
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        wchar_t p[MAX_PATH];
+        join(p, dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) t += tree_size(p);
+        else t += ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return t;
+}
+
+static int scale_dir(const wchar_t *gd, int sc, wchar_t *out) {
+    swprintf(out, MAX_PATH, L"%ls\\f4u_hd\\x%d", gd, sc);
+    return file_exists(out);
+}
+
+/* the scales that stay: keep[i] = 1 for the scale in use and for the one the marker names; returns the scale in use (0 = could not be found) */
+static int keep_scales(const wchar_t *gd, int *keep) {
+    wchar_t p[MAX_PATH];
+    char wh[65];
+    ULONGLONG dn = 0;
+    int cur = 0, msc = 0;
+    char mv[64];
+    keep[0] = keep[1] = keep[2] = 0;
+    join(p, gd, L"winmm.dll");
+    if (file_exists(p) && file_size(p) && sha256_file(p, wh, &dn, file_size(p))) {
+        for (int i = 0; i < 3 && !cur; i++) if (load_hook(SCALES[i], 1) && !_stricmp(wh, hk_hash)) cur = SCALES[i];
+    }
+    if (marker_info(gd, &msc, mv) && sidx(msc) >= 0) { keep[sidx(msc)] = 1; if (!cur) cur = msc; }
+    if (cur) keep[sidx(cur)] = 1;
+    return cur;
+}
+
+static int trim_done, trim_res, trim_has_marker, trim_nbox, trim_box_scale[3];
+static HWND hTrim, hTrimChk[4];
+static ULONGLONG trim_size_of[3];
+static int trim_cur;
+
+static LRESULT CALLBACK trim_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK) {
+            for (int k = 0; k < trim_nbox; k++) if (SendMessageW(hTrimChk[k], BM_GETCHECK, 0, 0) == BST_CHECKED) trim_sel[sidx(trim_box_scale[k])] = 1;
+            trim_res = (trim_has_marker && SendMessageW(hTrimChk[trim_nbox], BM_GETCHECK, 0, 0) == BST_CHECKED) ? 2 : 1;
+            trim_done = 1;
+            return 0;
+        }
+        if (LOWORD(wp) == IDCANCEL) { trim_res = 0; trim_done = 1; return 0; }
+        break;
+    case WM_CLOSE: trim_res = 0; trim_done = 1; return 0;
+    }
+    return DefWindowProcW(w, m, wp, lp);
+}
+
+/* 0 = cancelled or nothing chosen, 1 = remove the ticked other scales (trim_sel), 2 = remove everything (the old Remove), 3 = no choice to offer (one scale only, or the scale in use is unknown): the old Remove */
+static int trim_dialog(const wchar_t *d) {
+    int keep[3], others = 0;
+    wchar_t p[MAX_PATH], mk[MAX_PATH];
+    memset(trim_sel, 0, sizeof trim_sel);
+    int cur = keep_scales(d, keep);
+    SendMessageW(hBar, PBM_SETPOS, 0, 0);
+    if (!cur) return 3;
+    trim_nbox = 0;
+    for (int i = 0; i < 3; i++) {
+        if (keep[i] || !scale_dir(d, SCALES[i], p)) continue;
+        trim_box_scale[trim_nbox] = SCALES[i];
+        trim_size_of[i] = tree_size(p);
+        trim_nbox++;
+        others++;
+    }
+    if (!others) return 3;
+    join(mk, d, L"f4u_hd\\INSTALLED_BY_HD.txt");
+    trim_has_marker = file_exists(mk);
+    trim_cur = cur;
+    static int registered = 0;
+    if (!registered) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.lpfnWndProc = trim_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"F4UHDTrim";
+        RegisterClassW(&wc);
+        registered = 1;
+    }
+    int nrows = trim_nbox + (trim_has_marker ? 1 : 0);
+    int cw = 460, ch = 16 + 96 + 30 * nrows + 16 + 36 + 14;
+    RECT r = { 0, 0, S(cw), S(ch) };
+    AdjustWindowRect(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE);
+    RECT mr;
+    GetWindowRect(hMain, &mr);
+    int x = mr.left + ((mr.right - mr.left) - (r.right - r.left)) / 2, y = mr.top + 60;
+    hTrim = CreateWindowExW(WS_EX_DLGMODALFRAME, L"F4UHDTrim", T(L"移除其他倍數", L"Remove other scales"), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, r.right - r.left, r.bottom - r.top, hMain, NULL, GetModuleHandleW(NULL), NULL);
+    wchar_t txt[800], sz[80], keepl[120] = L"";
+    for (int i = 0; i < 3; i++) if (keep[i]) { wchar_t t1[30]; swprintf(t1, 30, L"%lsx%d", keepl[0] ? L"、" : L"", SCALES[i]); wcscat(keepl, t1); }
+    swprintf(txt, 800, T(L"這個遊戲資料夾裡有多個倍數的圖片。\n保留：%ls（目前使用的版本）。\n勾選要移除的其他倍數，沒勾的不會動；移除後要用的話得重新下載。", L"This game folder holds the pictures of more than one scale.\nKept: %ls (the version in use).\nTick the other scales to remove; unticked ones are left alone. A removed scale has to be downloaded again to use it."), keepl);
+    HWND st = CreateWindowExW(0, L"STATIC", txt, WS_CHILD | WS_VISIBLE, S(16), S(12), S(cw - 32), S(84), hTrim, NULL, GetModuleHandleW(NULL), NULL);
+    SendMessageW(st, WM_SETFONT, (WPARAM)hFont, TRUE);
+    for (int k = 0; k < trim_nbox; k++) {
+        swprintf(sz, 80, T(L"移除 x%d 的圖片（約 %.1f GB）", L"Remove the x%d pictures (about %.1f GB)"), trim_box_scale[k], (double)trim_size_of[sidx(trim_box_scale[k])] / 1073741824.0);
+        hTrimChk[k] = CreateWindowExW(0, L"BUTTON", sz, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, S(24), S(16 + 96 + 30 * k - 6), S(cw - 48), S(24), hTrim, NULL, GetModuleHandleW(NULL), NULL);
+        SendMessageW(hTrimChk[k], WM_SETFONT, (WPARAM)hFont, TRUE);
+    }
+    if (trim_has_marker) {
+        swprintf(txt, 800, T(L"連 x%d 一起移除（完整移除 AI HD，還原原版）", L"Also remove x%d in use (remove AI HD completely)"), cur);
+        hTrimChk[trim_nbox] = CreateWindowExW(0, L"BUTTON", txt, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, S(24), S(16 + 96 + 30 * trim_nbox - 6), S(cw - 48), S(24), hTrim, NULL, GetModuleHandleW(NULL), NULL);
+        SendMessageW(hTrimChk[trim_nbox], WM_SETFONT, (WPARAM)hFont, TRUE);
+    }
+    int by = 16 + 96 + 30 * nrows + 16;
+    HWND ok = CreateWindowExW(0, L"BUTTON", T(L"移除勾選的", L"Remove ticked"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, S(cw - 16 - 100 - 8 - 140), S(by), S(140), S(34), hTrim, (HMENU)(INT_PTR)IDOK, GetModuleHandleW(NULL), NULL);
+    HWND no = CreateWindowExW(0, L"BUTTON", T(L"取消", L"Cancel"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, S(cw - 16 - 100), S(by), S(100), S(34), hTrim, (HMENU)(INT_PTR)IDCANCEL, GetModuleHandleW(NULL), NULL);
+    SendMessageW(ok, WM_SETFONT, (WPARAM)hFont, TRUE);
+    SendMessageW(no, WM_SETFONT, (WPARAM)hFont, TRUE);
+    trim_done = 0;
+    EnableWindow(hMain, FALSE);
+    MSG msg;
+    while (!trim_done && GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (!IsDialogMessageW(hTrim, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    }
+    EnableWindow(hMain, TRUE);
+    DestroyWindow(hTrim);
+    SetForegroundWindow(hMain);
+    if (trim_res == 1) {
+        int any = 0;
+        for (int i = 0; i < 3; i++) any |= trim_sel[i];
+        if (!any) { logline(T(L"沒有勾選任何倍數，沒有改動任何東西。", L"No scale was ticked. Nothing was changed.")); return 0; }
+    }
+    return trim_res;
+}
+
+static DWORD WINAPI do_trim(LPVOID _) {
+    int ok = 0, keep[3], cur;
+    wchar_t d[MAX_PATH], rec[MAX_PATH];
+    if (game_running()) { logline(T(L"請先關閉遊戲。", L"Close the game first.")); goto end; }
+    cur = keep_scales(gamedir, keep);
+    if (!cur) { logline(T(L"找不到目前使用的是哪個倍數，為了安全，沒有移除任何東西。", L"The scale in use could not be found; to be safe nothing was removed.")); goto end; }
+    for (int i = 0; i < 3; i++) {
+        if (!trim_sel[i]) continue;
+        int sc = SCALES[i];
+        if (keep[i]) { logline(T(L"x%d 是目前使用（或安裝記錄登記）的倍數，保留，沒有移除。", L"x%d is the scale in use (or named by the install record): kept, not removed."), sc); continue; }
+        if (!scale_dir(gamedir, sc, d)) { logline(T(L"x%d：這裡沒有圖片，略過。", L"x%d: no pictures here, skipped."), sc); continue; }
+        ULONGLONG sz = tree_size(d);
+        delete_tree(d);
+        scale_record_path(rec, gamedir, sc);
+        DeleteFileW(rec);
+        if (file_exists(d)) logline(T(L"x%d：有些檔案無法刪除（遊戲還在執行嗎？）。", L"x%d: some files could not be deleted (is the game still running?)."), sc);
+        else logline(T(L"已移除 x%d 的圖片，釋出約 %.1f GB。", L"Removed the x%d pictures, about %.1f GB freed."), sc, (double)sz / 1073741824.0);
+    }
+    logline(T(L"保留的版本沒有動。", L"The version in use was not touched."));
+    ok = 1;
+end:
+    PostMessageW(hMain, WM_DONE, ok, 0);
+    return 0;
+}
+
 /* "Verify files" without the marker: which scale's pictures and which drawing hook are in the game folder. The active scale is the one whose hook is winmm.dll (the hook is made per scale);
    pictures of other scales may be on disk too. Reads every scale's manifest and hook json (local or online) and compares file sizes, and the SHA-256 of winmm.dll with the published hooks and
    with the winmm.dll inside each scale's package. Returns the scale whose hook is installed (0 = none / unknown) and the hash of that hook in `wm_ok` (what a verify of winmm.dll accepts). */
@@ -1175,14 +1343,22 @@ static void start(LPTHREAD_START_ROUTINE fn) {
     cleaned_path(d);
     if (!valid_game(d)) { MessageBoxW(hMain, T(L"請先選擇遊戲資料夾（有 F4U.bin 的那個）。", L"Choose the game folder first (the one with F4U.bin)."), L"F4U AI HD", MB_ICONWARNING); return; }
     scale = chosen();
-    if (!scale && fn != do_remove) { MessageBoxW(hMain, T(L"請先選擇畫質倍數（A、B 或 C）。", L"Choose a scale first (A, B or C)."), L"F4U AI HD", MB_ICONWARNING); return; }
+    if (!scale && fn != do_remove && fn != do_trim) { MessageBoxW(hMain, T(L"請先選擇畫質倍數（A、B 或 C）。", L"Choose a scale first (A, B or C)."), L"F4U AI HD", MB_ICONWARNING); return; }
     wcscpy(gamedir, d);
+    if (fn == do_remove && !auto_action) {   /* more than one scale on disk: ask which other scales to remove */
+        int r = trim_dialog(d);
+        if (r == 0) return;
+        if (r == 1) fn = do_trim;
+    }
     if (fn != do_verify && !can_write(d)) {
         if (is_elevated()) { MessageBoxW(hMain, T(L"即使是系統管理員也無法寫入這個資料夾，請檢查資料夾權限。", L"This folder cannot be written even as administrator; check its permissions."), L"F4U AI HD", MB_ICONERROR); return; }
         if (MessageBoxW(hMain, T(L"這個遊戲資料夾（例如在 C:\\Program Files 底下）需要系統管理員權限才能寫入。\n\n要以系統管理員身分重新開啟本程式嗎？接下來 Windows 會跳出權限詢問，請按「是」。", L"This game folder (for example under C:\\Program Files) needs administrator rights to write.\n\nReopen this program as administrator? Windows will show a permission prompt; choose Yes."), L"F4U AI HD", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
         wchar_t exe[MAX_PATH], par[3 * MAX_PATH];
         GetModuleFileNameW(NULL, exe, MAX_PATH);
-        swprintf(par, 3 * MAX_PATH, L"\"%ls\" %ls /scale:%d%ls", d, fn == do_install ? L"/install" : fn == do_remove ? L"/remove" : L"/verify", scale, zh ? L"" : L" /en");
+        wchar_t act[40];
+        if (fn == do_trim) swprintf(act, 40, L"/trim:%d+%d+%d", trim_sel[0] ? 18 : 0, trim_sel[1] ? 24 : 0, trim_sel[2] ? 36 : 0);
+        else wcscpy(act, fn == do_install ? L"/install" : fn == do_remove ? L"/remove" : L"/verify");
+        swprintf(par, 3 * MAX_PATH, L"\"%ls\" %ls /scale:%d%ls", d, act, scale, zh ? L"" : L" /en");
         if ((INT_PTR)ShellExecuteW(hMain, L"runas", exe, par, pkg, SW_SHOWNORMAL) > 32) PostMessageW(hMain, WM_CLOSE, 0, 0);
         else logline(T(L"沒有取得系統管理員權限（詢問被取消）。", L"Administrator rights were not granted (the prompt was cancelled)."));
         return;
@@ -2000,7 +2176,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_STARTCHECK: if (!busy) start_startup(); return 0;
     case WM_PROGRESS: SendMessageW(hBar, PBM_SETPOS, wp, 0); return 0;
     case WM_AUTO:
-        start(auto_action == 1 ? do_install : auto_action == 2 ? do_remove : do_verify);
+        start(auto_action == 1 ? do_install : auto_action == 2 ? do_remove : auto_action == 4 ? do_trim : do_verify);
         return 0;
     case WM_DONE:
         busy = 0;
@@ -2032,6 +2208,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
         else if (!_wcsicmp(argv[i], L"/install")) auto_action = 1;
         else if (!_wcsicmp(argv[i], L"/remove")) auto_action = 2;
         else if (!_wcsicmp(argv[i], L"/verify")) auto_action = 3;
+        else if (!_wcsnicmp(argv[i], L"/trim:", 6)) {   /* /trim:18+36 removes those scales (not the one in use) without the dialog */
+            auto_action = 4;
+            for (const wchar_t *c = argv[i] + 6; *c; c++) if (iswdigit(*c)) { int v = _wtoi(c); if (sidx(v) >= 0) trim_sel[sidx(v)] = 1; while (iswdigit(*c)) c++; if (!*c) break; }
+        }
         else if (!_wcsicmp(argv[i], L"/quit")) auto_quit = 1;
         else if (!_wcsicmp(argv[i], L"/preview")) open_prev = 1;
         else if (!_wcsicmp(argv[i], L"/about")) open_abt = 1;
