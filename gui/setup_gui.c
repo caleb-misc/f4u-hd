@@ -37,7 +37,7 @@ enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID
 #define WM_STARTCHECK (WM_APP + 5)
 /* The build number of this installer: the release has F4U_HD_installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
 #ifndef INSTALLER_BUILD
-#define INSTALLER_BUILD 4
+#define INSTALLER_BUILD 5
 #endif
 #define MAXFILES 64
 
@@ -645,7 +645,12 @@ static void update_status(void) {
         int has = marker_info(d, &isc, iver);
         wide_of(iver, w1, 80);
         if (has) swprintf(msg, 1200, T(L"遊戲資料夾正確。已安裝 AI HD：x%d，版本 %ls。", L"Game folder found. AI HD installed: x%d, version %ls."), isc, iver[0] ? w1 : T(L"（舊的安裝，沒有記錄版本）", L"(an older install without a recorded version)"));
-        else swprintf(msg, 1200, L"%ls", T(L"遊戲資料夾正確。尚未安裝 HD。", L"Game folder found. HD is not installed."));
+        else {
+            int anyx = 0;
+            for (int k = 0; k < 3; k++) { wchar_t q[MAX_PATH]; swprintf(q, MAX_PATH, L"%ls\\f4u_hd\\x%d", d, SCALES[k]); if (file_exists(q)) anyx = 1; }
+            swprintf(msg, 1200, L"%ls", anyx ? T(L"遊戲資料夾正確。這裡有 HD 圖片，但沒有安裝記錄（不是用本程式安裝的）；按「檢查檔案」可以判斷目前用的是哪個倍數。", L"Game folder found. HD pictures are here but there is no install record (not installed by this program); press Verify files to find out which scale is in use.")
+                          : T(L"遊戲資料夾正確。尚未安裝 HD。", L"Game folder found. HD is not installed."));
+        }
         int sc = chosen();
         int src = available_version(sc, aver);
         if (sc && src) {
@@ -1085,11 +1090,59 @@ end:
     return 0;
 }
 
+/* "Verify files" without the marker: which scale's pictures and which drawing hook are in the game folder. The active scale is the one whose hook is winmm.dll (the hook is made per scale);
+   pictures of other scales may be on disk too. Reads every scale's manifest and hook json (local or online) and compares file sizes, and the SHA-256 of winmm.dll with the published hooks and
+   with the winmm.dll inside each scale's package. Returns the scale whose hook is installed (0 = none / unknown) and the hash of that hook in `wm_ok` (what a verify of winmm.dll accepts). */
+static int detect_installed(char *wm_ok) {
+    wchar_t p[MAX_PATH];
+    char wh[65] = "";
+    ULONGLONG dn = 0;
+    int found = 0;
+    wm_ok[0] = 0;
+    join(p, gamedir, L"winmm.dll");
+    int have_w = file_exists(p) && sha256_file(p, wh, &dn, file_size(p) ? file_size(p) : 1);
+    logline(T(L"--- 這個資料夾裡有什麼 ---", L"--- What is in this folder ---"));
+    for (int i = 0; i < 3; i++) {
+        int sc = SCALES[i], tot = 0, same = 0, hook_is = 0, pkg_is = 0;
+        char pkgw[65] = "", hv[64] = "";
+        wchar_t w1[80];
+        if (!load_source(sc)) { logline(T(L"x%d：取得不到檔案清單，略過。", L"x%d: the file list is not available, skipped."), sc); continue; }
+        for (int k = 0; k < nitems; k++) {
+            if (!wcscmp(items[k].rel, L"winmm.dll")) { strcpy(pkgw, items[k].hash); continue; }
+            if (!wcscmp(items[k].rel, L"f4u_hd\\options.txt")) continue;
+            tot++;
+            join(p, gamedir, items[k].rel);
+            if (file_size(p) == items[k].size) same++;
+        }
+        if (load_hook(sc, 1)) {
+            strcpy(hv, hk_ver);
+            hook_is = have_w && !_stricmp(wh, hk_hash);
+        }
+        pkg_is = have_w && pkgw[0] && !_stricmp(wh, pkgw);
+        if (hook_is || pkg_is) { found = sc; strcpy(wm_ok, hook_is ? hk_hash : pkgw); }
+        wide_of(hv, w1, 80);
+        swprintf(p, MAX_PATH, L"%ls\\f4u_hd\\x%d", gamedir, sc);
+        if (!same && !file_exists(p)) logline(T(L"x%d：沒有圖片。", L"x%d: no pictures."), sc);
+        else if (same == tot) logline(T(L"x%d：圖片齊全（%d 個檔案，大小都相符）。", L"x%d: pictures complete (%d files, all sizes match)."), sc, tot);
+        else logline(T(L"x%d：圖片 %d / %d 個檔案的大小與發布版相符。", L"x%d: %d of %d picture files have the size of the release."), sc, same, tot);
+        if (hook_is) logline(T(L"x%d：winmm.dll 就是 x%d 的已發布繪圖鉤子 %ls  ← 目前使用的倍數", L"x%d: winmm.dll is the published x%d drawing hook %ls  <- the scale in use"), sc, sc, w1);
+        else if (pkg_is) logline(T(L"x%d：winmm.dll 是 x%d 套件內的繪圖鉤子（舊版）  ← 目前使用的倍數", L"x%d: winmm.dll is the drawing hook inside the x%d package (older)  <- the scale in use"), sc, sc);
+    }
+    if (!have_w) logline(T(L"這個資料夾沒有 winmm.dll：沒有啟用 HD。", L"There is no winmm.dll here: HD is not active."));
+    else if (!found) logline(T(L"winmm.dll 不是任何已發布的 x18 / x24 / x36 繪圖鉤子（可能是開發版或別的外掛）。", L"winmm.dll is not any published x18 / x24 / x36 drawing hook (a development build or another plug-in)."));
+    else logline(T(L"目前使用的是 x%d。", L"The scale in use is x%d."), found);
+    logline(T(L"--- 逐檔核對 x%d ---", L"--- File check of x%d ---"), scale);
+    return found;
+}
+
 static DWORD WINAPI do_verify(LPVOID _) {
     int bad = 0, n = 0, ok = 0;
     ULONGLONG done = 0, total = 0;
+    char ihv[64], ihs[65], wmok[65];
+    int active = detect_installed(wmok);
+    if (active && active != scale) logline(T(L"注意：你選的是 x%d，但目前使用的是 x%d；下面是 x%d 的核對結果。", L"Note: you chose x%d but x%d is in use; the check below is for x%d."), scale, active, scale);
     if (!load_source(scale)) goto end;
-    char ihv[64], ihs[65];
+    load_hook(scale, 1);
     marker_hook(gamedir, ihv, ihs);   /* a drawing hook installed later than the volumes: its hash is in the marker */
     for (int i = 0; i < nitems; i++) if (wcscmp(items[i].rel, L"f4u_hd\\options.txt")) total += items[i].size;
     if (!total) total = 1;
@@ -1102,7 +1155,13 @@ static DWORD WINAPI do_verify(LPVOID _) {
         n++;
         if (!file_exists(p)) { logline(T(L"缺少：%ls", L"MISSING: %ls"), items[i].rel); bad++; continue; }
         if (!sha256_file(p, hex, &done, total)) { logline(T(L"無法讀取：%ls", L"Cannot read: %ls"), items[i].rel); bad++; continue; }
-        if (_stricmp(hex, !wcscmp(items[i].rel, L"winmm.dll") && ihs[0] ? ihs : items[i].hash)) { logline(T(L"不一致：%ls", L"DIFFERENT: %ls"), items[i].rel); bad++; }
+        if (!wcscmp(items[i].rel, L"winmm.dll")) {   /* the hook of the marker, of this scale's package or the published hook of this scale are all right */
+            if (!_stricmp(hex, items[i].hash) || (ihs[0] && !_stricmp(hex, ihs)) || (hk_hash[0] && !_stricmp(hex, hk_hash))) continue;
+            logline(T(L"不一致：%ls（這個倍數的繪圖鉤子不是已發布版本）", L"DIFFERENT: %ls (not a published drawing hook of this scale)"), items[i].rel);
+            bad++;
+            continue;
+        }
+        if (_stricmp(hex, items[i].hash)) { logline(T(L"不一致：%ls", L"DIFFERENT: %ls"), items[i].rel); bad++; }
     }
     logline(T(L"檢查了 %d 個檔案，有問題的：%d", L"Checked %d files, problems: %d"), n, bad);
     ok = bad == 0;
@@ -1548,8 +1607,8 @@ static void update_buttons_text(void) {
     if (has && isc == sc && src) {
         int c = iver[0] ? ver_cmp(iver, aver) : -1;
         cap = c < 0 ? (src == 2 ? T(L"更新（下載）", L"Update (download)") : T(L"更新", L"Update")) : c == 0 ? (hook_newer(sc, iver, d) ? T(L"更新鉤子（很小）", L"Update hook (small)") : T(L"重新安裝", L"Reinstall")) : T(L"安裝", L"Install");
-    } else if (sc && !src && baseurl[0]) cap = T(L"下載並安裝", L"Download and install");
-    else if (sc && src == 2) cap = T(L"下載並安裝", L"Download and install");
+    } else if (sc && !src && baseurl[0]) cap = T(L"下載並安裝／切換", L"Download / switch");
+    else if (sc && src == 2) cap = T(L"下載並安裝／切換", L"Download / switch");
     SetWindowTextW(hInstall, cap);
 }
 

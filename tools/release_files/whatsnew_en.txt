@@ -1,4 +1,6 @@
-What is new in this version (installer build 4, drawing hook v44r1)
+What is new in this version (installer build 5, drawing hook v44r1)
+  • "Verify files" no longer needs the install record: it looks at which scale's drawing hook winmm.dll is and tells you whether x18, x24 or x36 is in use, and lists whether the pictures of each scale are complete.
+  • The button is now called "Download / switch": a scale whose pictures are already here only gets its drawing hook replaced, nothing is downloaded again.
   • Switching between scales: choose the other scale and press Install; if its pictures are still in the game folder nothing is downloaded again, only the small drawing hook is replaced. An older install without a record is checked file by file first.
   • The installer checks for updates when it starts: itself (a newer build is downloaded, checked, replaces the program and restarts it), the picture data and the drawing hook. No manual download of new versions any more.
   • An FPS line under the in-game clock (always on). 30 is the highest speed the OEM game supports, so 30 means full speed.
