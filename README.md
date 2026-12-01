@@ -11,6 +11,10 @@
 
 ![F4U AI HD installer](docs/screenshot_zh-TW.png)
 
+裝了多個倍率時，按「移除」會跳出這個視窗：保留目前使用的版本，並讓你勾選要移除哪些其他倍率。
+
+![移除其他倍數視窗](docs/screenshot_remove_zh-TW.png)
+
 ## 授權與用途
 
 - 本儲存庫的**原始碼**（安裝程式、壓縮檔產生程式）採用 MIT 授權（見 `LICENSE`）。
@@ -28,7 +32,7 @@
 
 - `gui/`：安裝程式的原始碼（`setup_gui.c`；`lzmadec.h` 是依公開規格寫的小型 LZMA 解碼器；`setup_gui.rc` 是圖示與版本資訊；`f4uhd_ico01.ico`；`preview_emb/` 是內建於安裝程式的前後對照圖；`build_gui.sh`）。
 - `tools/`：製作 Release 用的腳本。`make_assets.py`（某個倍率的下載分卷：獨立的 LZMA 串流，切成 2 GiB 以下的分卷，每卷有 SHA-256）、`make_hook_assets.py`（小型的繪圖 hook 檔案）、`make_installer_json.py`（`F4U_HD_installer.json`：安裝程式的版本號、大小、SHA-256）、`release_files/`（「新功能」文字）。`tools/PUBLISH.md` 列出發佈步驟。
-- `docs/`：本頁用的截圖。
+- `docs/`：本頁用的截圖（安裝程式畫面、移除其他倍數視窗）。
 
 ## 檔案放在哪裡
 
@@ -65,7 +69,7 @@ AI-upscaled picture layer for the OEM original client of Fantasy for You, as an 
 
 - `gui/`: source of the installer (`setup_gui.c`, `lzmadec.h` = a small LZMA decoder written from the public specification, `setup_gui.rc` = icon and version information, `f4uhd_ico01.ico`, `preview_emb/` = the before / after pictures built into the installer, `build_gui.sh`).
 - `tools/`: the scripts that make a release. `make_assets.py` (download volumes of a scale: independent LZMA streams cut into volumes below 2 GiB, SHA-256 per volume), `make_hook_assets.py` (the small drawing-hook files), `make_installer_json.py` (`F4U_HD_installer.json`: build number, size and SHA-256 of the installer), `release_files/` (the "What's new" texts). `tools/PUBLISH.md` lists the steps.
-- `docs/`: screenshot for this page.
+- `docs/`: screenshots for this page (the installer window, the Remove-other-scales window).
 
 ## Where the files are
 
