@@ -1,4 +1,6 @@
-What is new in this version (installer build 7, drawing hook v44r1)
+What is new in this version (installer build 8, drawing hook v45r1)
+  • Drawing hook v45r1: `f4u_blitlog\summary.txt` gets `[dip]` lines: when the FPS briefly falls below 27, the time each stage (ground, effects and characters, compose, overlay) took, the CPU load and more are written down, to find the cause of a slowdown.
+  • `f4u_hd\options.txt` gets `threads=N` (threads used for drawing; 0 = the hook decides). The installer writes a default for the number of processors of your PC; you may change it.
   • "Verify files" now also lists the picture data version of each scale (for example v43r1) and whether it is the newest; an older install without a record is shown as "version unknown".
   • If more than one scale is installed, "Remove" first opens a window: the version in use is kept and you tick which other scales to remove (for example delete the unused one of x18 and x24 and free several GB).
   • "Verify files" no longer needs the install record: it looks at which scale's drawing hook winmm.dll is and tells you whether x18, x24 or x36 is in use, and lists whether the pictures of each scale are complete.

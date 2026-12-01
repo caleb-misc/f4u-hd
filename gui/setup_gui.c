@@ -37,7 +37,7 @@ enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID
 #define WM_STARTCHECK (WM_APP + 5)
 /* The build number of this installer: the release has F4U_HD_installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
 #ifndef INSTALLER_BUILD
-#define INSTALLER_BUILD 7
+#define INSTALLER_BUILD 8
 #endif
 #define MAXFILES 64
 
@@ -594,6 +594,27 @@ static void scale_record_path(wchar_t *out, const wchar_t *d, int sc) {
     join(out, d, rel);
 }
 
+/* f4u_hd\options.txt "threads=N" (drawing hook v45r1 and later; an older hook ignores the line): the number of threads of the hook's row jobs (ground, compose, clear, overlay scaling). Written once, when
+   the file has no threads= line, from the number of logical processors of this PC: about half of them, 2..8 (1 on a PC with fewer than 4). The player may edit it; 0 = the hook decides (processors - 1, at most 4). */
+static void ensure_threads_option(void) {
+    wchar_t p[MAX_PATH];
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    int L = (int)si.dwNumberOfProcessors, N = L < 4 ? 1 : L / 2;
+    if (N < 2 && L >= 4) N = 2;
+    if (N > 8) N = 8;
+    join(p, gamedir, L"f4u_hd\\options.txt");
+    char *t = read_file_text(p);
+    if (t && (strncmp(t, "threads=", 8) == 0 || strstr(t, "\nthreads="))) { free(t); return; }
+    int needs_nl = t && t[0] && t[strlen(t) - 1] != '\n';
+    free(t);
+    FILE *f = _wfopen(p, L"ab");
+    if (!f) return;
+    fprintf(f, "%sthreads=%d\r\n", needs_nl ? "\r\n" : "", N);
+    fclose(f);
+    logline(T(L"偵測到這台電腦有 %d 個邏輯處理器，在 options.txt 設定 threads=%d（繪圖執行緒數；可以自己改，0 = 由外掛決定）。", L"This PC has %d logical processors; options.txt now says threads=%d (threads of the drawing hook; you may edit it, 0 = the hook decides)."), L, N);
+}
+
 static void scale_record_write(int sc, const char *ver) {
     wchar_t p[MAX_PATH];
     scale_record_path(p, gamedir, sc);
@@ -984,6 +1005,7 @@ static DWORD WINAPI do_install(LPVOID _) {
             if (!install_hook()) goto end;
             write_marker(m2, scale, iv);
             scale_record_write(scale, iv);
+            ensure_threads_option();
             logline(T(L"更新完成。照平常啟動遊戲。", L"Updated. Start the game as usual."));
             ok = 1;
             goto end;
@@ -1012,6 +1034,7 @@ static DWORD WINAPI do_install(LPVOID _) {
             if (!install_hook()) goto end;
             write_marker(mk, scale, pkgver);
             scale_record_write(scale, pkgver);
+            ensure_threads_option();
             logline(T(L"已切換到 x%d。照平常啟動遊戲；End 鍵開關 HD。", L"Switched to x%d. Start the game as usual; the End key switches HD on and off."), scale);
             ok = 1;
             goto end;
@@ -1062,6 +1085,7 @@ static DWORD WINAPI do_install(LPVOID _) {
     if (remote && load_hook(scale, remote == 1) && !install_hook()) logline(T(L"新版繪圖鉤子沒有裝成，會留用分卷檔裡的版本（之後可以按「更新」再試）。", L"The newer drawing hook was not installed; the one from the volumes stays (press Update to try again later)."));
     write_marker(mk, scale, pkgver);
     scale_record_write(scale, pkgver);
+    ensure_threads_option();
     logline(T(L"安裝完成。照平常啟動遊戲；End 鍵開關 HD。", L"Installed. Start the game as usual; the End key switches HD on and off."));
     ok = 1;
 end:
