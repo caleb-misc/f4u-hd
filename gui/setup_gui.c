@@ -29,7 +29,7 @@
 #include <ctype.h>
 #include "lzmadec.h"
 
-enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID_BAR, ID_LOG, ID_SCREEN, ID_HOW, ID_RA, ID_RB, ID_RC, ID_LANG, ID_PREVIEW, ID_SUPPORT, ID_CHECK, ID_ABOUT, ID_NEWS };
+enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID_BAR, ID_LOG, ID_SCREEN, ID_HOW, ID_RA, ID_RB, ID_RC, ID_LANG, ID_PREVIEW, ID_SUPPORT, ID_CHECK, ID_ABOUT, ID_NEWS, ID_HOOKUP };
 #define WM_LOGLINE (WM_APP + 1)
 #define WM_PROGRESS (WM_APP + 2)
 #define WM_DONE (WM_APP + 3)
@@ -37,7 +37,7 @@ enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID
 #define WM_STARTCHECK (WM_APP + 5)
 /* The build number of this installer: the release has F4U_HD_installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
 #ifndef INSTALLER_BUILD
-#define INSTALLER_BUILD 8
+#define INSTALLER_BUILD 9
 #endif
 #define MAXFILES 64
 
@@ -61,7 +61,8 @@ static const double SIZE_GB[3] = { 5.4, 9.6, 21.7 };
 static int sidx(int sc) { for (int i = 0; i < 3; i++) if (SCALES[i] == sc) return i; return -1; }
 
 static HWND hMain, hPath, hBrowse, hInstall, hRemove, hVerify, hStatus, hBar, hLog, hScreen, hRadio[3], hLang, hPreview, hSupport, hStep2, hRec, hStep3, hCheck;
-static HFONT hFont;
+static HFONT hFont, hBold;
+static HWND hNotice, hHookBtn;   /* the red notice and the button "update the drawing hook" (shown only when the network has a newer hook than the installed one) */
 static HWND hAbout, hAboutWin, hAboutEdit;   /* the "what is this" button, its window and the text box in it */
 static int scr_mon = 0, scr_mons = 1, user_picked = 0, force_pick = 0;   /* monitor number (DISPLAYn), number of monitors, the player chose a scale by hand, /scale: given */
 static int open_abt = 0, open_prev = 0, zh = 1, scale = 0, nitems = 0, busy = 0, auto_action = 0, auto_quit = 0, exit_code = 0, recommended = 0, remote = 0;
@@ -583,6 +584,37 @@ static int hook_newer(int sc, const char *iver, const wchar_t *d) {
     return ver_cmp(hv[0] ? hv : iver, av_hook[si]) < 0;
 }
 
+/* A newer drawing hook on the network than the one installed here: a red notice and a button of its own (the main button keeps installing / switching the chosen scale). Pressing it selects the
+   installed scale and starts the normal install, which then replaces only the hook (about 0.1 MB) when the pictures are current. Needs the install marker; shown after an update check has found the hook. */
+static int hook_update_scale(wchar_t *d, char *iver, int *dnew, char *newhook) {
+    int isc = 0;
+    int has = valid_game(d) && marker_info(d, &isc, iver);
+    if (!has || sidx(isc) < 0 || !hook_newer(isc, iver, d)) return 0;
+    char aver[64];
+    int src = available_version(isc, aver);
+    *dnew = src && iver[0] ? ver_cmp(iver, aver) < 0 : 0;
+    strcpy(newhook, av_hook[sidx(isc)]);
+    return isc;
+}
+
+static void update_hook_notice(void) {
+    wchar_t d[MAX_PATH], t[400], w1[80], w2[80];
+    char iver[64] = "", nh[64] = "", hv[64], hs[65];
+    int dnew = 0;
+    cleaned_path(d);
+    int isc = hook_update_scale(d, iver, &dnew, nh);
+    if (!isc) { ShowWindow(hNotice, SW_HIDE); ShowWindow(hHookBtn, SW_HIDE); return; }
+    marker_hook(d, hv, hs);
+    wide_of(nh, w1, 80);
+    wide_of(hv[0] ? hv : iver, w2, 80);
+    if (dnew) swprintf(t, 400, T(L"▶ x%d 有新版（圖片資料和繪圖鉤子 %ls，你的是 %ls）。按右邊的「更新」，會下載新圖片。", L"> A newer x%d is available (pictures and drawing hook %ls; yours is %ls). Press Update on the right; new pictures are downloaded."), isc, w1, w2);
+    else swprintf(t, 400, T(L"▶ 有新版繪圖鉤子 %ls（你的是 %ls）。按右邊的「更新鉤子」，只下載約 0.1 MB，不用重新下載圖片。", L"> A newer drawing hook %ls is available (yours is %ls). Press Update hook on the right: only about 0.1 MB is downloaded, no pictures."), w1, w2);
+    SetWindowTextW(hNotice, t);
+    SetWindowTextW(hHookBtn, dnew ? T(L"更新（下載）", L"Update (download)") : T(L"更新鉤子（很小）", L"Update hook (small)"));
+    ShowWindow(hNotice, SW_SHOW);
+    ShowWindow(hHookBtn, SW_SHOW);
+}
+
 /* f4u_hd\x<scale>_COMPLETE.txt: written when the pictures of that scale were installed completely ("version v43r1"). It is what lets the program switch back to a scale whose
    pictures are still on disk without downloading them again. */
 static ULONGLONG file_size(const wchar_t *p);
@@ -682,7 +714,7 @@ static void update_status(void) {
             if (has && isc == sc) {
                 int c = iver[0] ? ver_cmp(iver, aver) : -1;
                 int hn = c == 0 && hook_newer(sc, iver, d);
-                wcscat(msg, c < 0 ? T(L" → 有新版本，按「更新」就會換成新版", L" -> a newer version is available; press Update") : c == 0 ? (hn ? T(L" → 圖片已是最新；有新版繪圖鉤子（很小的檔案），按「更新」", L" -> pictures up to date; a newer drawing hook (small file) is available; press Update") : T(L" → 已是最新版", L" -> up to date")) : T(L" → 已安裝的版本比較新", L" -> the installed version is newer"));
+                wcscat(msg, c < 0 ? T(L" → 有新版本，按「更新」就會換成新版", L" -> a newer version is available; press Update") : c == 0 ? (hn ? T(L" → 圖片已是最新；有新版繪圖鉤子（很小的檔案）", L" -> pictures up to date; a newer drawing hook (small file) is available") : T(L" → 已是最新版", L" -> up to date")) : T(L" → 已安裝的版本比較新", L" -> the installed version is newer"));
             } else if (has) {
                 char rv[64];
                 if (scale_record_ver(d, sc, rv)) swprintf(l2, 400, T(L" → 按「安裝」會把 x%d 換成 x%d（這裡已有 x%d 的圖片，只換繪圖鉤子，不用重新下載）", L" -> Install will switch x%d to x%d (the x%d pictures are already here: only the drawing hook is replaced, nothing is downloaded again)"), isc, sc, sc);
@@ -696,6 +728,7 @@ static void update_status(void) {
         }
     }
     SetWindowTextW(hStatus, msg);
+    update_hook_notice();
 }
 
 
@@ -1821,7 +1854,11 @@ static void update_buttons_text(void) {
     int has = valid_game(d) && marker_info(d, &isc, iver);
     int src = available_version(sc, aver);
     const wchar_t *cap = T(L"安裝", L"Install");
-    if (has && isc == sc && src) {
+    char hiv[64], hnh[64];
+    int hdn = 0;
+    int hook_btn = hook_update_scale(d, hiv, &hdn, hnh);   /* the separate "update hook" button is shown: the main button then does not say Update as well */
+    if (hook_btn && sc == hook_btn) cap = T(L"安裝／切換", L"Install / switch");
+    else if (has && isc == sc && src) {
         int c = iver[0] ? ver_cmp(iver, aver) : -1;
         cap = c < 0 ? (src == 2 ? T(L"更新（下載）", L"Update (download)") : T(L"更新", L"Update")) : c == 0 ? (hook_newer(sc, iver, d) ? T(L"更新鉤子（很小）", L"Update hook (small)") : T(L"重新安裝", L"Reinstall")) : T(L"安裝", L"Install");
     } else if (sc && !src && baseurl[0]) cap = T(L"下載並安裝／切換", L"Download / switch");
@@ -2166,6 +2203,21 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         switch (LOWORD(wp)) {
         case ID_BROWSE: if (!busy) browse(); break;
         case ID_INSTALL: if (!busy) start(do_install); break;
+        case ID_HOOKUP:
+            if (!busy) {
+                wchar_t d[MAX_PATH];
+                char iv[64], nh[64];
+                int dn = 0;
+                cleaned_path(d);
+                int isc = hook_update_scale(d, iv, &dn, nh);
+                if (isc) {
+                    for (int i = 0; i < 3; i++) SendMessageW(hRadio[i], BM_SETCHECK, SCALES[i] == isc ? BST_CHECKED : BST_UNCHECKED, 0);
+                    user_picked = 1;
+                    update_buttons_text();
+                    start(do_install);
+                }
+            }
+            break;
         case ID_REMOVE: if (!busy) start(do_remove); break;
         case ID_VERIFY: if (!busy) start(do_verify); break;
         case ID_PATH: if (HIWORD(wp) == EN_CHANGE) update_status(); break;
@@ -2214,6 +2266,13 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_DISPLAYCHANGE:
         if (read_screen()) screen_changed();
         return 0;
+    case WM_CTLCOLORSTATIC:
+        if ((HWND)lp == hNotice) {
+            SetTextColor((HDC)wp, RGB(192, 0, 0));
+            SetBkMode((HDC)wp, TRANSPARENT);
+            return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
+        }
+        break;
     case WM_STARTCHECK: if (!busy) start_startup(); return 0;
     case WM_PROGRESS: SendMessageW(hBar, PBM_SETPOS, wp, 0); return 0;
     case WM_AUTO:
@@ -2321,7 +2380,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
     if (!wc.hIcon) wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
     RegisterClassW(&wc);
     const int dy = 28 + 34;   /* extra room: the two-line screen text (28) and the "what is this" button (34) */
-    RECT r = { 0, 0, S(600), S(648 + dy) };
+    const int dz = 40;   /* the notice row (red text + the hook button) between the status and the buttons */
+    RECT r = { 0, 0, S(600), S(648 + dy + dz) };
     AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
     hMain = CreateWindowExW(WS_EX_ACCEPTFILES, L"F4UHDSetup", L"F4U AI HD", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, hi, NULL);
     hSupport = mk(L"STATIC", L"", 0, 14, 8, 444, 66, ID_SUPPORT);
@@ -2340,13 +2400,24 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
     hPath = mk(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 14, 358 + dy, 470, 26, ID_PATH);
     hBrowse = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 494, 357 + dy, 92, 28, ID_BROWSE);
     hStatus = mk(L"STATIC", L"", 0, 14, 392 + dy, 572, 66, ID_STATUS);
-    hInstall = mk(L"BUTTON", L"", BS_DEFPUSHBUTTON | WS_TABSTOP, 14, 464 + dy, 170, 36, ID_INSTALL);
-    hRemove = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 192, 464 + dy, 90, 36, ID_REMOVE);
-    hVerify = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 290, 464 + dy, 120, 36, ID_VERIFY);
-    hCheck = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 418, 464 + dy, 168, 36, ID_CHECK);
-    hBar = mk(PROGRESS_CLASSW, L"", 0, 14, 508 + dy, 572, 18, ID_BAR);
+    hNotice = mk(L"STATIC", L"", 0, 14, 462 + dy, 400, 36, 0);
+    hHookBtn = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 422, 464 + dy, 164, 32, ID_HOOKUP);
+    {   /* the notice is red and bold */
+        LOGFONTW lf;
+        GetObjectW(hFont, sizeof lf, &lf);
+        lf.lfWeight = FW_BOLD;
+        hBold = CreateFontIndirectW(&lf);
+        SendMessageW(hNotice, WM_SETFONT, (WPARAM)hBold, TRUE);
+    }
+    ShowWindow(hNotice, SW_HIDE);
+    ShowWindow(hHookBtn, SW_HIDE);
+    hInstall = mk(L"BUTTON", L"", BS_DEFPUSHBUTTON | WS_TABSTOP, 14, 464 + dy + dz, 170, 36, ID_INSTALL);
+    hRemove = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 192, 464 + dy + dz, 90, 36, ID_REMOVE);
+    hVerify = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 290, 464 + dy + dz, 120, 36, ID_VERIFY);
+    hCheck = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 418, 464 + dy + dz, 168, 36, ID_CHECK);
+    hBar = mk(PROGRESS_CLASSW, L"", 0, 14, 508 + dy + dz, 572, 18, ID_BAR);
     SendMessageW(hBar, PBM_SETRANGE32, 0, 1000);
-    hLog = mk(L"EDIT", L"", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 14, 534 + dy, 572, 106, ID_LOG);
+    hLog = mk(L"EDIT", L"", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 14, 534 + dy + dz, 572, 106, ID_LOG);
     force_pick = force_scale != 0;
     read_screen();   /* the monitor the window opened on */
     {
