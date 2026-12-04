@@ -9,7 +9,7 @@
 
 ## 安裝程式畫面（繁體中文）
 
-![F4U AI HD installer](docs/screenshot_zh-TW.png)
+![F4U AI HD installer](docs/screenshot_main_b11_zh-TW.png)
 
 裝了多個倍率時，按「移除」會跳出這個視窗：保留目前使用的版本，並讓你勾選要移除哪些其他倍率。
 
