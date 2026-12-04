@@ -15,6 +15,10 @@
 
 ![移除其他倍數視窗](docs/screenshot_remove_zh-TW.png)
 
+「其他調整」視窗：地圖線粗度、系統游標、游標殘影、地面光照平滑，每一項都說明用途並顯示目前設定；螢幕較小時視窗可以捲動。
+
+![其他調整視窗](docs/screenshot_tweaks_zh-TW.png)
+
 ## 授權與用途
 
 - 本儲存庫的**原始碼**（安裝程式、壓縮檔產生程式）採用 MIT 授權（見 `LICENSE`）。
@@ -69,7 +73,7 @@ AI-upscaled picture layer for the OEM original client of Fantasy for You, as an 
 
 - `gui/`: source of the installer (`setup_gui.c`, `lzmadec.h` = a small LZMA decoder written from the public specification, `setup_gui.rc` = icon and version information, `f4uhd_ico01.ico`, `preview_emb/` = the before / after pictures built into the installer, `build_gui.sh`).
 - `tools/`: the scripts that make a release. `make_assets.py` (download volumes of a scale: independent LZMA streams cut into volumes below 2 GiB, SHA-256 per volume), `make_hook_assets.py` (the small drawing-hook files), `make_installer_json.py` (`F4U_HD_installer.json`: build number, size and SHA-256 of the installer), `release_files/` (the "What's new" texts). `tools/PUBLISH.md` lists the steps.
-- `docs/`: screenshots for this page (the installer window, the Remove-other-scales window).
+- `docs/`: screenshots for this page (the installer window, the Remove-other-scales window, the Other-tweaks window).
 
 ## Where the files are
 

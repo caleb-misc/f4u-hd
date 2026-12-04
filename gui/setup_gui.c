@@ -38,7 +38,7 @@ enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID
 #define WM_STARTCHECK (WM_APP + 5)
 /* The build number of this installer: the release has F4U_HD_installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
 #ifndef INSTALLER_BUILD
-#define INSTALLER_BUILD 10
+#define INSTALLER_BUILD 11
 #endif
 #define MAXFILES 64
 
@@ -706,7 +706,7 @@ static void apply_scale_options(int old_sc) {
     }
     {   /* the feature lines of an older build are reset once, the thread settings stay (hd_options.h, hdo_migrate) */
         int did = 0, nrem = hdo_migrate(p, HDO_OPTIONS_BUILD, &did);
-        if (did && nrem > 0) logline(T(L"這是新版的功能更新：options.txt 裡舊版留下的功能設定（%d 行）已重設為最新版預設，你自訂的執行緒數（threads、all_cores）保留；之後在「其它調整」做的選擇會一直保留。", L"This is a feature update: %d old feature setting line(s) in options.txt were reset to the new defaults; your own thread settings (threads, all_cores) are kept; choices you make later in \"Other tweaks\" stay."), nrem);
+        if (did && nrem > 0) logline(T(L"這是新版的功能更新：options.txt 裡舊版留下的功能設定（%d 行）已重設為最新版預設，你自訂的執行緒數（threads、all_cores）保留；之後在「其他調整」做的選擇會一直保留。", L"This is a feature update: %d old feature setting line(s) in options.txt were reset to the new defaults; your own thread settings (threads, all_cores) are kept; choices you make later in \"Other tweaks\" stay."), nrem);
     }
 }
 
@@ -2556,9 +2556,9 @@ static void open_tuning(void) {
 /* ---- the "Other tweaks" window (user requests 2026-12-03): (1) the thickness of the in-game map lines (HOME key): 1 / 1.2 / 1.5 = map_line_width 100 / 120 / 150 (the hook draws solid lines, 120 by default);
    (2) the system cursor on / off (options.txt system_cursor, on by default); (3) the OEM cursor trail on / off (options.txt pointer_trail, off by default). Every click writes options.txt at once; the player
    restarts the game. ---- */
-enum { ID_M_B0 = 401, ID_M_B1, ID_M_B2, ID_M_SC, ID_M_TR, ID_M_CLOSE };
-static HWND hMore, hMoreCur, hMoreOut, hMoreB[3], hMoreScCur, hMoreScBtn, hMoreTrCur, hMoreTrBtn;
-static int more_done;
+enum { ID_M_B0 = 401, ID_M_B1, ID_M_B2, ID_M_SC, ID_M_TR, ID_M_LS, ID_M_CLOSE };
+static HWND hMore, hMoreCur, hMoreOut, hMoreB[3], hMoreScCur, hMoreScBtn, hMoreTrCur, hMoreTrBtn, hMoreLsCur, hMoreLsBtn, hMoreT[4];
+static int more_done, more_content_px, more_scroll_pos, more_wa_limit;   /* more_wa_limit: test aid /morewa:N, pretends the work area is N pixels high */
 static const int more_val[3] = { 100, 120, 150 };
 
 static void more_options_path(wchar_t *out) { tune_options_path(out); }
@@ -2614,6 +2614,9 @@ static void more_show(void) {
     SetWindowTextW(hMoreScBtn, sc ? T(L"改為關閉系統游標", L"Switch the system cursor off") : T(L"改為開啟系統游標", L"Switch the system cursor on"));
     SetWindowTextW(hMoreTrCur, tr ? T(L"目前設定：開啟", L"Current setting: on") : T(L"目前設定：關閉（預設）", L"Current setting: off (default)"));
     SetWindowTextW(hMoreTrBtn, tr ? T(L"改為關閉游標殘影", L"Switch the cursor trail off") : T(L"改為開啟游標殘影", L"Switch the cursor trail on"));
+    int ls = more_flag("light_smooth", 1);
+    SetWindowTextW(hMoreLsCur, ls ? T(L"目前設定：開啟（預設）", L"Current setting: on (default)") : T(L"目前設定：關閉", L"Current setting: off"));
+    SetWindowTextW(hMoreLsBtn, ls ? T(L"改為關閉地面光照平滑", L"Switch ground light smoothing off") : T(L"改為開啟地面光照平滑", L"Switch ground light smoothing on"));
 }
 
 /* writes one line of options.txt; false (with the message shown) when AI HD is not installed here or the file is locked */
@@ -2633,7 +2636,7 @@ static void more_pick(int i) {
     swprintf(msg, 400, T(L"已寫入 options.txt：map_line_solid=1、map_line_width=%d。重新啟動遊戲後才會生效。", L"Written to options.txt: map_line_solid=1, map_line_width=%d. The game must be restarted for it to apply."), more_val[i]);
     SetWindowTextW(hMoreOut, msg);
     more_show();
-    logline(T(L"其它調整：options.txt 寫入 map_line_solid=1、map_line_width=%d。", L"Other tweaks: options.txt written with map_line_solid=1, map_line_width=%d."), more_val[i]);
+    logline(T(L"其他調整：options.txt 寫入 map_line_solid=1、map_line_width=%d。", L"Other tweaks: options.txt written with map_line_solid=1, map_line_width=%d."), more_val[i]);
 }
 
 static void more_toggle(const char *key, int def, const wchar_t *what) {
@@ -2643,16 +2646,52 @@ static void more_toggle(const char *key, int def, const wchar_t *what) {
     swprintf(msg, 400, T(L"已寫入 options.txt：%hs=%d（%ls%ls）。重新啟動遊戲後才會生效。", L"Written to options.txt: %hs=%d (%ls %ls). The game must be restarted for it to apply."), key, nv, what, nv ? T(L"開啟", L"on") : T(L"關閉", L"off"));
     SetWindowTextW(hMoreOut, msg);
     more_show();
-    logline(T(L"其它調整：options.txt 寫入 %hs=%d。", L"Other tweaks: options.txt written with %hs=%d."), key, nv);
+    logline(T(L"其他調整：options.txt 寫入 %hs=%d。", L"Other tweaks: options.txt written with %hs=%d."), key, nv);
+}
+
+static void more_scrollto(int np) {   /* the window scrolls when the screen is too small for the whole content */
+    RECT cr;
+    GetClientRect(hMore, &cr);
+    int maxp = more_content_px - cr.bottom;
+    if (maxp < 0) maxp = 0;
+    if (np < 0) np = 0;
+    if (np > maxp) np = maxp;
+    if (np == more_scroll_pos) return;
+    ScrollWindowEx(hMore, 0, more_scroll_pos - np, NULL, NULL, NULL, NULL, SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE);
+    more_scroll_pos = np;
+    SCROLLINFO si;
+    memset(&si, 0, sizeof si);
+    si.cbSize = sizeof si; si.fMask = SIF_POS; si.nPos = np;
+    SetScrollInfo(hMore, SB_VERT, &si, TRUE);
 }
 
 static LRESULT CALLBACK more_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
+    case WM_VSCROLL: {
+        RECT cr;
+        GetClientRect(w, &cr);
+        int np = more_scroll_pos, line = S(24);
+        switch (LOWORD(wp)) {
+        case SB_LINEUP: np -= line; break;
+        case SB_LINEDOWN: np += line; break;
+        case SB_PAGEUP: np -= cr.bottom - line; break;
+        case SB_PAGEDOWN: np += cr.bottom - line; break;
+        case SB_TOP: np = 0; break;
+        case SB_BOTTOM: np = more_content_px; break;
+        case SB_THUMBTRACK: case SB_THUMBPOSITION: np = HIWORD(wp); { SCROLLINFO si; memset(&si, 0, sizeof si); si.cbSize = sizeof si; si.fMask = SIF_TRACKPOS; GetScrollInfo(w, SB_VERT, &si); np = si.nTrackPos; } break;
+        }
+        more_scrollto(np);
+        return 0;
+    }
+    case WM_MOUSEWHEEL:
+        more_scrollto(more_scroll_pos - (int)((short)HIWORD(wp)) * S(60) / 120);
+        return 0;
     case WM_COMMAND:
         switch (LOWORD(wp)) {
         case ID_M_B0: case ID_M_B1: case ID_M_B2: more_pick(LOWORD(wp) - ID_M_B0); return 0;
         case ID_M_SC: more_toggle("system_cursor", 1, T(L"系統游標", L"system cursor")); return 0;
         case ID_M_TR: more_toggle("pointer_trail", 0, T(L"游標殘影", L"cursor trail")); return 0;
+        case ID_M_LS: more_toggle("light_smooth", 1, T(L"地面光照平滑", L"ground light smoothing")); return 0;
         case ID_M_CLOSE: case IDCANCEL: more_done = 1; return 0;
         }
         break;
@@ -2680,35 +2719,63 @@ static void open_more_window(void) {
         RegisterClassW(&wc);
         registered = 1;
     }
-    const int cw = 520, ch = 620;
+    const int cw = 520, ch = 790;
+    RECT wa;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    if (more_wa_limit > 0) wa.bottom = wa.top + more_wa_limit;
     RECT r = { 0, 0, S(cw), S(ch) };
     AdjustWindowRect(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE);
+    int need_scroll = (r.bottom - r.top) > (wa.bottom - wa.top);
+    if (need_scroll) {   /* too high for this screen: the window fills the work area and its content scrolls */
+        r.right += GetSystemMetrics(SM_CXVSCROLL);
+        r.bottom = r.top + (wa.bottom - wa.top);
+    }
     RECT mr;
     GetWindowRect(hMain, &mr);
     int x = mr.left + ((mr.right - mr.left) - (r.right - r.left)) / 2, y = mr.top + 30;
     {   /* inside the work area (a small screen) */
-        RECT wa;
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
         int ww = r.right - r.left, wh = r.bottom - r.top;
         if (x + ww > wa.right) x = wa.right - ww;
         if (y + wh > wa.bottom) y = wa.bottom - wh;
         if (x < wa.left) x = wa.left;
         if (y < wa.top) y = wa.top;
     }
-    hMore = CreateWindowExW(WS_EX_DLGMODALFRAME, L"F4UHDMore", T(L"其它調整", L"Other tweaks"), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, r.right - r.left, r.bottom - r.top, hMain, NULL, GetModuleHandleW(NULL), NULL);
-    more_child(L"STATIC", T(L"地圖線的粗度（遊戲內按 HOME 鍵開啟的地圖線條）。數字 1 代表 OEM 原本的粗度（一個原始像素寬）；1.2、1.5 是比 OEM 粗 20%、50% 的實線，在放大的畫面裡比較看得清楚。選一個，按下去就寫入 options.txt，重新啟動遊戲後生效。",
-                            L"Thickness of the map lines (the lines of the in-game map opened with the HOME key). 1 means the OEM thickness (one original pixel wide); 1.2 and 1.5 are solid lines 20 and 50 percent thicker than the OEM, easier to see in the enlarged picture. Pick one: it is written to options.txt at once and applies after the game is restarted."), 0, 16, 12, cw - 32, 78, 0);
-    hMoreCur = more_child(L"STATIC", L"", 0, 16, 92, cw - 32, 36, 0);
-    for (int i = 0; i < 3; i++) hMoreB[i] = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16 + i * 166, 130, 156, 34, ID_M_B0 + i);
-    more_child(L"STATIC", T(L"系統游標：用 Windows 的游標顯示遊戲的滑鼠游標，游標會即時跟著滑鼠移動。開啟是為了提升速度（預設開啟）。如果遇到游標顯示問題，可以嘗試關閉。",
-                            L"System cursor: the game's mouse cursor is shown as a Windows cursor, which follows the mouse at once. It is on to make the cursor faster (on by default). If you run into a cursor display problem, try switching it off."), 0, 16, 182, cw - 32, 62, 0);
-    hMoreScCur = more_child(L"STATIC", L"", 0, 16, 246, cw - 32, 20, 0);
-    hMoreScBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 270, 250, 34, ID_M_SC);
-    more_child(L"STATIC", T(L"游標殘影：遊戲原本會在游標後面留下一串淡出的影子，看起來像游標跟不上滑鼠。預設關閉；想要原本的殘影效果可以開啟。",
-                            L"Cursor trail: the game used to leave a trail of fading shadows behind the cursor, which looks as if the cursor lags behind the mouse. It is off by default; switch it on if you want the original trail."), 0, 16, 328, cw - 32, 62, 0);
-    hMoreTrCur = more_child(L"STATIC", L"", 0, 16, 392, cw - 32, 20, 0);
-    hMoreTrBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 416, 250, 34, ID_M_TR);
-    hMoreOut = more_child(L"STATIC", L"", 0, 16, 470, cw - 32, 70, 0);
+    more_content_px = S(ch);
+    more_scroll_pos = 0;
+    hMore = CreateWindowExW(WS_EX_DLGMODALFRAME, L"F4UHDMore", T(L"其他調整", L"Other tweaks"), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE | (need_scroll ? WS_VSCROLL : 0), x, y, r.right - r.left, r.bottom - r.top, hMain, NULL, GetModuleHandleW(NULL), NULL);
+    if (need_scroll) {
+        RECT cr;
+        GetClientRect(hMore, &cr);
+        SCROLLINFO si;
+        memset(&si, 0, sizeof si);
+        si.cbSize = sizeof si; si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS; si.nMin = 0; si.nMax = more_content_px - 1; si.nPage = cr.bottom; si.nPos = 0;
+        SetScrollInfo(hMore, SB_VERT, &si, TRUE);
+    }
+    hMoreT[0] = more_child(L"STATIC", T(L"地圖線的粗度", L"Thickness of the map lines"), 0, 16, 12, cw - 32, 20, 0);
+    more_child(L"STATIC", T(L"遊戲內按 HOME 鍵開啟的地圖線條。數字 1 代表 OEM 原本的粗度（一個原始像素寬）；1.2、1.5 是比 OEM 粗 20%、50% 的實線，在放大的畫面裡比較看得清楚。選一個，按下去就寫入 options.txt，重新啟動遊戲後生效。",
+                            L"The lines of the in-game map opened with the HOME key. 1 means the OEM thickness (one original pixel wide); 1.2 and 1.5 are solid lines 20 and 50 percent thicker than the OEM, easier to see in the enlarged picture. Pick one: it is written to options.txt at once and applies after the game is restarted."), 0, 16, 32, cw - 32, 78, 0);
+    hMoreCur = more_child(L"STATIC", L"", 0, 16, 112, cw - 32, 36, 0);
+    for (int i = 0; i < 3; i++) hMoreB[i] = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16 + i * 166, 150, 156, 34, ID_M_B0 + i);
+    more_child(L"STATIC", L"", SS_ETCHEDHORZ, 16, 194, cw - 32, 2, 0);
+    hMoreT[1] = more_child(L"STATIC", T(L"系統游標", L"System cursor"), 0, 16, 204, cw - 32, 20, 0);
+    more_child(L"STATIC", T(L"用 Windows 的游標顯示遊戲的滑鼠游標，游標會即時跟著滑鼠移動。開啟是為了提升速度（預設開啟）。如果遇到游標顯示問題，可以嘗試關閉。",
+                            L"The game's mouse cursor is shown as a Windows cursor, which follows the mouse at once. It is on to make the cursor faster (on by default). If you run into a cursor display problem, try switching it off."), 0, 16, 224, cw - 32, 62, 0);
+    hMoreScCur = more_child(L"STATIC", L"", 0, 16, 288, cw - 32, 20, 0);
+    hMoreScBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 312, 250, 34, ID_M_SC);
+    more_child(L"STATIC", L"", SS_ETCHEDHORZ, 16, 356, cw - 32, 2, 0);
+    hMoreT[2] = more_child(L"STATIC", T(L"游標殘影", L"Cursor trail"), 0, 16, 366, cw - 32, 20, 0);
+    more_child(L"STATIC", T(L"遊戲原本會在游標後面留下一串淡出的影子，看起來像游標跟不上滑鼠。預設關閉；想要原本的殘影效果可以開啟。",
+                            L"The game used to leave a trail of fading shadows behind the cursor, which looks as if the cursor lags behind the mouse. It is off by default; switch it on if you want the original trail."), 0, 16, 386, cw - 32, 62, 0);
+    hMoreTrCur = more_child(L"STATIC", L"", 0, 16, 450, cw - 32, 20, 0);
+    hMoreTrBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 474, 250, 34, ID_M_TR);
+    more_child(L"STATIC", L"", SS_ETCHEDHORZ, 16, 518, cw - 32, 2, 0);
+    hMoreT[3] = more_child(L"STATIC", T(L"地面光照平滑", L"Ground light smoothing"), 0, 16, 528, cw - 32, 20, 0);
+    more_child(L"STATIC", T(L"夜晚走動時，角色周圍亮區邊緣的亮度，會在約 0.25 秒內漸變，不再一下子跳一格。預設開啟；效果很細微，如果你覺得地面光照看起來不自然，可以關閉。",
+                            L"At night, while you walk, the brightness at the edge of the lit area around the character changes within about 0.25 seconds instead of jumping one step. It is on by default and the effect is subtle; switch it off if the ground light looks unnatural to you."), 0, 16, 548, cw - 32, 62, 0);
+    hMoreLsCur = more_child(L"STATIC", L"", 0, 16, 612, cw - 32, 20, 0);
+    hMoreLsBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 636, 250, 34, ID_M_LS);
+    hMoreOut = more_child(L"STATIC", L"", 0, 16, 684, cw - 32, 50, 0);
+    for (int i = 0; i < 4; i++) SendMessageW(hMoreT[i], WM_SETFONT, (WPARAM)hBold, TRUE);
     more_child(L"BUTTON", T(L"關閉", L"Close"), BS_DEFPUSHBUTTON | WS_TABSTOP, cw - 16 - 96, ch - 16 - 32, 96, 32, ID_M_CLOSE);
     more_show();
     more_done = 0;
@@ -2729,7 +2796,7 @@ static void apply_language(void) {
     SetWindowTextW(hAbout, T(L"這是什麼？說明與圖解", L"What is this? Diagram"));
     SetWindowTextW(hNews, T(L"最新版本新功能", L"What's new"));
     SetWindowTextW(hTuneBtn, T(L"FPS優化", L"FPS tuning"));
-    SetWindowTextW(hMoreBtn, T(L"其它調整", L"Other tweaks"));
+    SetWindowTextW(hMoreBtn, T(L"其他調整", L"Other tweaks"));
     if (hNewsWin) DestroyWindow(hNewsWin);
     wchar_t title[200];
     swprintf(title, 200, T(L"F4U AI HD 畫質安裝程式%ls", L"F4U AI HD setup%ls"), is_elevated() ? T(L" － 系統管理員", L" - administrator") : L"");
@@ -2878,6 +2945,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
         else if (!_wcsicmp(argv[i], L"/preview")) open_prev = 1;
         else if (!_wcsicmp(argv[i], L"/about")) open_abt = 1;
         else if (!_wcsicmp(argv[i], L"/more")) open_more = 1;
+        else if (!_wcsnicmp(argv[i], L"/morewa:", 8)) more_wa_limit = _wtoi(argv[i] + 8);
         else if (!_wcsicmp(argv[i], L"/tuning")) open_tune = 1;
         else if (!_wcsicmp(argv[i], L"/tuning:analyse")) open_tune = 2;
         else if (!_wcsicmp(argv[i], L"/noupdate")) no_update = 1;
