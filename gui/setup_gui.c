@@ -28,8 +28,9 @@
 #include <wchar.h>
 #include <ctype.h>
 #include "lzmadec.h"
+#include "hd_options.h"   /* the all_cores / threads lines of options.txt and the rotation of the old summary.txt */
 
-enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID_BAR, ID_LOG, ID_SCREEN, ID_HOW, ID_RA, ID_RB, ID_RC, ID_LANG, ID_PREVIEW, ID_SUPPORT, ID_CHECK, ID_ABOUT, ID_NEWS, ID_HOOKUP };
+enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID_BAR, ID_LOG, ID_SCREEN, ID_HOW, ID_RA, ID_RB, ID_RC, ID_LANG, ID_PREVIEW, ID_SUPPORT, ID_CHECK, ID_ABOUT, ID_NEWS, ID_HOOKUP, ID_TUNE, ID_MORE };
 #define WM_LOGLINE (WM_APP + 1)
 #define WM_PROGRESS (WM_APP + 2)
 #define WM_DONE (WM_APP + 3)
@@ -37,7 +38,7 @@ enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID
 #define WM_STARTCHECK (WM_APP + 5)
 /* The build number of this installer: the release has F4U_HD_installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
 #ifndef INSTALLER_BUILD
-#define INSTALLER_BUILD 9
+#define INSTALLER_BUILD 10
 #endif
 #define MAXFILES 64
 
@@ -57,15 +58,16 @@ static char wn_zh[9000] = "", wn_en[9000] = "";   /* what is new, from whatsnew_
 static int latest_build = 0;                 /* the installer build found online */
 
 static const int SCALES[3] = { 18, 24, 36 };
-static const double SIZE_GB[3] = { 5.4, 9.6, 21.7 };
+static const double SIZE_GB[3] = { 5.4, 9.6, 21.7 };   /* unpacked size per scale (GB, 1e9: raw_bytes of F4U_HD_assets_x<N>.json, data release v43r1) */
+static const double DL_GB[3] = { 1.5, 2.6, 5.2 };       /* what is downloaded (compressed_bytes of the same files: 1.541 / 2.551 / 5.239 GB); change both when the data release changes */
 static int sidx(int sc) { for (int i = 0; i < 3; i++) if (SCALES[i] == sc) return i; return -1; }
 
 static HWND hMain, hPath, hBrowse, hInstall, hRemove, hVerify, hStatus, hBar, hLog, hScreen, hRadio[3], hLang, hPreview, hSupport, hStep2, hRec, hStep3, hCheck;
 static HFONT hFont, hBold;
-static HWND hNotice, hHookBtn;   /* the red notice and the button "update the drawing hook" (shown only when the network has a newer hook than the installed one) */
+static HWND hNotice, hHookBtn;   /* the red notice and the button "update the HD program" (shown only when the network has a newer hook than the installed one) */
 static HWND hAbout, hAboutWin, hAboutEdit;   /* the "what is this" button, its window and the text box in it */
 static int scr_mon = 0, scr_mons = 1, user_picked = 0, force_pick = 0;   /* monitor number (DISPLAYn), number of monitors, the player chose a scale by hand, /scale: given */
-static int open_abt = 0, open_prev = 0, zh = 1, scale = 0, nitems = 0, busy = 0, auto_action = 0, auto_quit = 0, exit_code = 0, recommended = 0, remote = 0;
+static int open_more = 0, open_tune = 0, open_abt = 0, open_prev = 0, zh = 1, scale = 0, nitems = 0, busy = 0, auto_action = 0, auto_quit = 0, exit_code = 0, recommended = 0, remote = 0;
 static wchar_t pkg[MAX_PATH], srcdir[MAX_PATH], gamedir[MAX_PATH], baseurl[512];
 static Item items[MAXFILES];
 static ULONGLONG totalbytes = 0;
@@ -275,7 +277,7 @@ static int http_open(const wchar_t *url, ULONGLONG from, HINTERNET *hc, HINTERNE
     return 1;
 }
 
-static int http_quiet = 0;   /* 1: a missing optional file (the drawing hook of an older release) is not reported */
+static int http_quiet = 0;   /* 1: a missing optional file (the HD program of an older release) is not reported */
 static char *http_text(const wchar_t *url) {
     HINTERNET c, r;
     DWORD st;
@@ -447,7 +449,7 @@ static int load_source(int sc) {
     return 0;
 }
 
-/* ---- the drawing hook as a small separate file (since the hook version v44r1) ----
+/* ---- the HD program as a small separate file (since the hook version v44r1) ----
  * The volumes of a release hold winmm.dll as it was when they were made. A newer hook is published as two small files per scale, hook_x<N>.json (version, file, size, sha256) and the DLL itself, and
  * replaces winmm.dll after the volumes were unpacked; if the pictures of the installed version are current, an update downloads only these (about 0.1 MB). The marker keeps "hook <version>" and "hooksha <sha256>"
  * so that "Verify files" knows the hash of the DLL that was installed. */
@@ -537,6 +539,61 @@ static int chosen(void) {
 }
 
 /* f4u_hd\INSTALLED_BY_HD.txt: "F4U AI HD scale x18" and, since v43r1, "version v43r1" */
+/* The HD program version that is really in the game folder's winmm.dll: the hook carries its version as a NUL-delimited string "v<2 digits>r<digits>[letter]" (HOOK_VERSION). A hook that was put there by hand
+   (the .cmd packages, a test copy) does not change the install marker, so the marker can say an older version than the file. Returns 1 and the version when the file is there and has such a string. */
+static int dll_hook_version(const wchar_t *d, char *out) {
+    wchar_t p[MAX_PATH];
+    join(p, d, L"winmm.dll");
+    out[0] = 0;
+    FILE *f = _wfopen(p, L"rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0 || n > 8 * 1024 * 1024) { fclose(f); return 0; }
+    unsigned char *b = (unsigned char *)malloc((size_t)n + 1);
+    size_t k = b ? fread(b, 1, (size_t)n, f) : 0;
+    fclose(f);
+    int found = 0;
+    for (size_t i = 0; b && i + 4 < k && !found; i++) {
+        if (b[i] != 'v' || !isdigit(b[i + 1]) || !isdigit(b[i + 2]) || (i && b[i - 1] != 0)) continue;
+        size_t j = i + 3;
+        if (j < k && b[j] == 'r') {
+            j++;
+            size_t dg = 0;
+            while (j < k && isdigit(b[j])) { j++; dg++; }
+            if (!dg) continue;
+            if (j < k && b[j] >= 'a' && b[j] <= 'z') j++;
+        } else continue;                       /* only the "v45r30" form: a plain "v43" may be a picture data version */
+        if (j >= k || b[j] != 0 || j - i > 12) continue;
+        memcpy(out, b + i, j - i);
+        out[j - i] = 0;
+        found = 1;
+    }
+    free(b);
+    return found;
+}
+
+/* the version of the hook that is installed: the one inside winmm.dll when it can be read, else the one in the install marker */
+static void effective_hook(const wchar_t *d, char *hv, char *hs) {
+    char real[64];
+    marker_hook(d, hv, hs);
+    if (dll_hook_version(d, real)) strcpy(hv, real);
+}
+
+/* the one scale whose pictures are in f4u_hd (x18 / x24 / x36 with ui_hd.bin), when there is no install marker (a folder prepared by hand): 0 when none or several */
+static int scale_from_folders(const wchar_t *d) {
+    int n = 0, last = 0;
+    static const int sc[3] = { 18, 24, 36 };
+    for (int i = 0; i < 3; i++) {
+        wchar_t rel[80], p[MAX_PATH];
+        swprintf(rel, 80, L"f4u_hd\\x%d\\ui_hd.bin", sc[i]);
+        join(p, d, rel);
+        if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) { n++; last = sc[i]; }
+    }
+    return n == 1 ? last : 0;
+}
+
 static int marker_info(const wchar_t *d, int *sc, char *ver) {
     wchar_t p[MAX_PATH];
     join(p, d, L"f4u_hd\\INSTALLED_BY_HD.txt");
@@ -575,20 +632,21 @@ static int available_version(int sc, char *ver) {
     return 0;
 }
 
-/* an online check found a newer drawing hook for this scale than the installed one (the hook version, or else the version of the volumes it came with) */
+/* an online check found a newer HD program for this scale than the installed one (the hook version, or else the version of the volumes it came with) */
 static int hook_newer(int sc, const char *iver, const wchar_t *d) {
     char hv[64], hs[65];
     int si = sidx(sc);
     if (si < 0 || !av_hook[si][0]) return 0;
-    marker_hook(d, hv, hs);
+    effective_hook(d, hv, hs);
     return ver_cmp(hv[0] ? hv : iver, av_hook[si]) < 0;
 }
 
-/* A newer drawing hook on the network than the one installed here: a red notice and a button of its own (the main button keeps installing / switching the chosen scale). Pressing it selects the
+/* A newer HD program on the network than the one installed here: a red notice and a button of its own (the main button keeps installing / switching the chosen scale). Pressing it selects the
    installed scale and starts the normal install, which then replaces only the hook (about 0.1 MB) when the pictures are current. Needs the install marker; shown after an update check has found the hook. */
 static int hook_update_scale(wchar_t *d, char *iver, int *dnew, char *newhook) {
     int isc = 0;
     int has = valid_game(d) && marker_info(d, &isc, iver);
+    if (!has && valid_game(d) && (isc = scale_from_folders(d)) != 0) { has = 1; iver[0] = 0; }   /* no marker: a folder prepared by hand */
     if (!has || sidx(isc) < 0 || !hook_newer(isc, iver, d)) return 0;
     char aver[64];
     int src = available_version(isc, aver);
@@ -604,13 +662,13 @@ static void update_hook_notice(void) {
     cleaned_path(d);
     int isc = hook_update_scale(d, iver, &dnew, nh);
     if (!isc) { ShowWindow(hNotice, SW_HIDE); ShowWindow(hHookBtn, SW_HIDE); return; }
-    marker_hook(d, hv, hs);
+    effective_hook(d, hv, hs);
     wide_of(nh, w1, 80);
     wide_of(hv[0] ? hv : iver, w2, 80);
-    if (dnew) swprintf(t, 400, T(L"▶ x%d 有新版（圖片資料和繪圖鉤子 %ls，你的是 %ls）。按右邊的「更新」，會下載新圖片。", L"> A newer x%d is available (pictures and drawing hook %ls; yours is %ls). Press Update on the right; new pictures are downloaded."), isc, w1, w2);
-    else swprintf(t, 400, T(L"▶ 有新版繪圖鉤子 %ls（你的是 %ls）。按右邊的「更新鉤子」，只下載約 0.1 MB，不用重新下載圖片。", L"> A newer drawing hook %ls is available (yours is %ls). Press Update hook on the right: only about 0.1 MB is downloaded, no pictures."), w1, w2);
+    if (dnew) swprintf(t, 400, T(L"▶ x%d 有新版（圖片資料和畫質程式 %ls，你的是 %ls）。強烈建議按右邊的「套用更新」，會下載新圖片，換成最新的所有優化。", L"> A newer x%d is available (pictures and HD program %ls; yours is %ls). Strongly recommended: press Apply update; new pictures are downloaded, all the latest optimizations apply."), isc, w1, w2);
+    else swprintf(t, 400, T(L"▶ 有新版畫質程式 %ls（你的是 %ls），包含最新的所有優化。強烈建議按右邊的「套用更新」，只下載約 0.25 MB。", L"> Strongly recommended: HD program update %ls (yours: %ls) with all the latest optimizations. Press Apply update (0.25 MB)."), w1, w2);
     SetWindowTextW(hNotice, t);
-    SetWindowTextW(hHookBtn, dnew ? T(L"更新（下載）", L"Update (download)") : T(L"更新鉤子（很小）", L"Update hook (small)"));
+    SetWindowTextW(hHookBtn, dnew ? T(L"套用更新（需下載）", L"Apply update (download)") : T(L"套用更新（約 0.25 MB）", L"Apply update (about 0.25 MB)"));
     ShowWindow(hNotice, SW_SHOW);
     ShowWindow(hHookBtn, SW_SHOW);
 }
@@ -626,25 +684,30 @@ static void scale_record_path(wchar_t *out, const wchar_t *d, int sc) {
     join(out, d, rel);
 }
 
-/* f4u_hd\options.txt "threads=N" (drawing hook v45r1 and later; an older hook ignores the line): the number of threads of the hook's row jobs (ground, compose, clear, overlay scaling). Written once, when
-   the file has no threads= line, from the number of logical processors of this PC: about half of them, 2..8 (1 on a PC with fewer than 4). The player may edit it; 0 = the hook decides (processors - 1, at most 4). */
-static void ensure_threads_option(void) {
-    wchar_t p[MAX_PATH];
+/* f4u_hd\options.txt lines managed here (hd_options.h; plan 2026-12-02): "all_cores=1" (default ON when the line is missing) and "threads=N" (the hook's row-job threads; the starting number depends on the scale,
+   cut to the logical processors of this PC). A switch from another scale moves threads to the new scale's starting number only when it still holds the old scale's one; an edited value stays. The summary.txt
+   of the scale that was in use is renamed first, so that the next run starts a new one. old_sc = the scale installed before (0 = none). Called after a successful install / switch / hook update. */
+static void apply_scale_options(int old_sc) {
+    wchar_t p[MAX_PATH], stamp[32];
     SYSTEM_INFO si;
+    SYSTEMTIME st;
+    char rep[200];
     GetSystemInfo(&si);
-    int L = (int)si.dwNumberOfProcessors, N = L < 4 ? 1 : L / 2;
-    if (N < 2 && L >= 4) N = 2;
-    if (N > 8) N = 8;
+    GetLocalTime(&st);
+    swprintf(stamp, 32, L"%04d%02d%02d-%02d%02d%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    if (hdo_rotate_summary(gamedir, old_sc, scale, stamp))
+        logline(T(L"上一個倍數（x%d）的分析記錄 summary.txt 已改名保存（f4u_blitlog 資料夾，summary_x%d_…）。", L"The analysis log summary.txt of the previous scale (x%d) was kept under a new name (folder f4u_blitlog, summary_x%d_...)."), old_sc, old_sc);
     join(p, gamedir, L"f4u_hd\\options.txt");
-    char *t = read_file_text(p);
-    if (t && (strncmp(t, "threads=", 8) == 0 || strstr(t, "\nthreads="))) { free(t); return; }
-    int needs_nl = t && t[0] && t[strlen(t) - 1] != '\n';
-    free(t);
-    FILE *f = _wfopen(p, L"ab");
-    if (!f) return;
-    fprintf(f, "%sthreads=%d\r\n", needs_nl ? "\r\n" : "", N);
-    fclose(f);
-    logline(T(L"偵測到這台電腦有 %d 個邏輯處理器，在 options.txt 設定 threads=%d（繪圖執行緒數；可以自己改，0 = 由外掛決定）。", L"This PC has %d logical processors; options.txt now says threads=%d (threads of the drawing hook; you may edit it, 0 = the hook decides)."), L, N);
+    if (hdo_apply_options(p, old_sc, scale, (int)si.dwNumberOfProcessors, rep, sizeof rep)) {
+        wchar_t w[200];
+        for (size_t k = strlen(rep); k > 0 && rep[k - 1] == ' '; k--) rep[k - 1] = 0;
+        MultiByteToWideChar(CP_ACP, 0, rep, -1, w, 200);
+        logline(T(L"這台電腦有 %d 個邏輯處理器；options.txt 已寫入：%ls（all_cores=1：解除遊戲被限制在單一處理器上的限制，自訂的執行緒數才會生效；threads：繪圖執行緒數，可以自己改，0 = 由外掛決定）。", L"This PC has %d logical processors; options.txt now has: %ls (all_cores=1: lifts the single-processor limit so your thread number applies; threads: the drawing threads, you may edit it, 0 = the hook decides)."), (int)si.dwNumberOfProcessors, w);
+    }
+    {   /* the feature lines of an older build are reset once, the thread settings stay (hd_options.h, hdo_migrate) */
+        int did = 0, nrem = hdo_migrate(p, HDO_OPTIONS_BUILD, &did);
+        if (did && nrem > 0) logline(T(L"這是新版的功能更新：options.txt 裡舊版留下的功能設定（%d 行）已重設為最新版預設，你自訂的執行緒數（threads、all_cores）保留；之後在「其它調整」做的選擇會一直保留。", L"This is a feature update: %d old feature setting line(s) in options.txt were reset to the new defaults; your own thread settings (threads, all_cores) are kept; choices you make later in \"Other tweaks\" stay."), nrem);
+    }
 }
 
 static void scale_record_write(int sc, const char *ver) {
@@ -668,7 +731,7 @@ static int scale_record_ver(const wchar_t *d, int sc, char *ver) {
     return 1;
 }
 
-/* the pictures of the loaded package (items[]) are all in the game folder with the right size, and with the right SHA-256 when `hash` is set; winmm.dll (the drawing hook is a
+/* the pictures of the loaded package (items[]) are all in the game folder with the right size, and with the right SHA-256 when `hash` is set; winmm.dll (the HD program is a
    separate matter) and options.txt (the player's own) are left out. */
 static int scale_files_ok(int hash) {
     ULONGLONG total = 0, done = 0;
@@ -714,14 +777,14 @@ static void update_status(void) {
             if (has && isc == sc) {
                 int c = iver[0] ? ver_cmp(iver, aver) : -1;
                 int hn = c == 0 && hook_newer(sc, iver, d);
-                wcscat(msg, c < 0 ? T(L" → 有新版本，按「更新」就會換成新版", L" -> a newer version is available; press Update") : c == 0 ? (hn ? T(L" → 圖片已是最新；有新版繪圖鉤子（很小的檔案）", L" -> pictures up to date; a newer drawing hook (small file) is available") : T(L" → 已是最新版", L" -> up to date")) : T(L" → 已安裝的版本比較新", L" -> the installed version is newer"));
+                wcscat(msg, c < 0 ? T(L" → 有新版本，按「套用更新」就會換成新版", L" -> a newer version is available; press Apply update") : c == 0 ? (hn ? T(L" → 圖片已是最新；有新版畫質程式（很小的檔案）", L" -> pictures up to date; a newer HD program (small file) is available") : T(L" → 已是最新版", L" -> up to date")) : T(L" → 已安裝的版本比較新", L" -> the installed version is newer"));
             } else if (has) {
                 char rv[64];
-                if (scale_record_ver(d, sc, rv)) swprintf(l2, 400, T(L" → 按「安裝」會把 x%d 換成 x%d（這裡已有 x%d 的圖片，只換繪圖鉤子，不用重新下載）", L" -> Install will switch x%d to x%d (the x%d pictures are already here: only the drawing hook is replaced, nothing is downloaded again)"), isc, sc, sc);
+                if (scale_record_ver(d, sc, rv)) swprintf(l2, 400, T(L" → 按「安裝」會把 x%d 換成 x%d（這裡已有 x%d 的圖片，只換畫質程式，不用重新下載）", L" -> Install will switch x%d to x%d (the x%d pictures are already here: only the HD program is replaced, nothing is downloaded again)"), isc, sc, sc);
                 else swprintf(l2, 400, T(L" → 按「安裝」會把 x%d 換成 x%d（若這裡已有 x%d 的完整圖片，會先核對，不用重新下載）", L" -> Install will switch x%d to x%d (if complete x%d pictures are already here they are checked first and not downloaded again)"), isc, sc, sc);
                 wcscat(msg, l2);
             }
-        } else if (sc && baseurl[0]) wcscat(msg, T(L"\n可安裝的版本：還不知道，按「檢查更新」向網路查詢。", L"\nAvailable version: not known yet; press Check for updates to ask the network."));
+        } else if (sc && baseurl[0]) wcscat(msg, T(L"\n可安裝的版本：還不知道，按「查詢新版本」上網問一下（只查詢，不會改任何檔案）。", L"\nAvailable version: not known yet; press Find new version to ask the network (it only asks, nothing is changed)."));
         if (!can_write(d)) {
             wcscat(msg, is_elevated() ? T(L"\n⚠ 即使是系統管理員也無法寫入這個資料夾，請檢查資料夾權限。", L"\nWARNING: this folder cannot be written even as administrator; check its permissions.")
                                       : T(L"\n⚠ 這個資料夾需要系統管理員權限才能寫入；按「安裝」「移除」時會請你以系統管理員身分重新開啟本程式（會跳出 Windows 的權限詢問）。", L"\nWARNING: this folder needs administrator rights to write; Install / Remove will ask to reopen this program as administrator (Windows will show a permission prompt)."));
@@ -979,7 +1042,7 @@ static int install_remote(void) {
     return 1;
 }
 
-/* puts the drawing hook described by hk_* (see load_hook) in place of the game folder's winmm.dll: downloaded, or copied when the two files lie next to this program; size and SHA-256 are checked first */
+/* puts the HD program described by hk_* (see load_hook) in place of the game folder's winmm.dll: downloaded, or copied when the two files lie next to this program; size and SHA-256 are checked first */
 static int install_hook(void) {
     wchar_t wf[120], wv[80], tmp[MAX_PATH], dst[MAX_PATH], dld[MAX_PATH], url[1200];
     char hex[65];
@@ -992,13 +1055,13 @@ static int install_hook(void) {
     if (hk_local) {
         wchar_t src[MAX_PATH];
         join(src, pkg, wf);
-        if (file_size(src) != hk_size || !sha256_file(src, hex, NULL, 0) || _stricmp(hex, hk_hash)) { logline(T(L"繪圖鉤子檔 %ls 不存在或內容不對。", L"The drawing hook file %ls is missing or wrong."), wf); return 0; }
+        if (file_size(src) != hk_size || !sha256_file(src, hex, NULL, 0) || _stricmp(hex, hk_hash)) { logline(T(L"畫質程式檔 %ls 不存在或內容不對。", L"The HD program file %ls is missing or wrong."), wf); return 0; }
         if (!CopyFileW(src, tmp, FALSE)) { logline(T(L"無法複製 %ls（錯誤 %lu）", L"Cannot copy %ls (error %lu)"), wf, GetLastError()); return 0; }
     } else {
         ULONGLONG done = 0;
         url_of(url, 1200, wf);
-        if (!url[0]) { logline(T(L"找不到繪圖鉤子檔 %ls。", L"The drawing hook file %ls was not found."), wf); return 0; }
-        logline(T(L"下載繪圖鉤子 %ls（%ls，%.2f MB）", L"Downloading the drawing hook %ls (%ls, %.2f MB)"), wf, wv, hk_size / 1e6);
+        if (!url[0]) { logline(T(L"找不到畫質程式檔 %ls。", L"The HD program file %ls was not found."), wf); return 0; }
+        logline(T(L"下載畫質程式 %ls（%ls，%.2f MB）", L"Downloading the HD program %ls (%ls, %.2f MB)"), wf, wv, hk_size / 1e6);
         if (!download_file(url, tmp, hk_size, hk_hash, wf, &done, hk_size)) return 0;
     }
     join(dst, gamedir, L"winmm.dll");
@@ -1008,7 +1071,7 @@ static int install_hook(void) {
     RemoveDirectoryW(dld);   /* only when empty */
     strcpy(inst_hook, hk_ver);
     strcpy(inst_hooksha, hk_hash);
-    logline(T(L"繪圖鉤子已更新：%ls", L"Drawing hook updated: %ls"), wv);
+    logline(T(L"畫質程式已更新：%ls", L"HD program updated: %ls"), wv);
     return 1;
 }
 
@@ -1025,20 +1088,22 @@ static DWORD WINAPI do_install(LPVOID _) {
     int ok = 0;
     if (game_running()) { logline(T(L"請先關閉遊戲。", L"Close the game first.")); goto end; }
     if (!load_source(scale)) goto end;
+    int old_sc = 0;
+    { char ov[64]; marker_info(gamedir, &old_sc, ov); }   /* the scale installed before this run (0 = none) */
     inst_hook[0] = inst_hooksha[0] = 0;
-    {   /* the pictures of the installed version are current: only a newer drawing hook (a small file) is needed */
+    {   /* the pictures of the installed version are current: only a newer HD program (a small file) is needed */
         int isc = 0;
         char iv[64], ihv[64], ihs[65];
         int has = marker_info(gamedir, &isc, iv);
-        marker_hook(gamedir, ihv, ihs);
+        effective_hook(gamedir, ihv, ihs);
         if (has && isc == scale && iv[0] && !ver_cmp(iv, pkgver) && load_hook(scale, remote == 1) && ver_cmp(ihv[0] ? ihv : iv, hk_ver) < 0) {
             wchar_t m2[MAX_PATH];
             join(m2, gamedir, L"f4u_hd\\INSTALLED_BY_HD.txt");
-            logline(T(L"圖片已是最新版，只更新繪圖鉤子（很小的檔案）。", L"The pictures are up to date; only the drawing hook (a small file) is updated."));
+            logline(T(L"圖片已是最新版，只更新畫質程式（很小的檔案）。", L"The pictures are up to date; only the HD program (a small file) is updated."));
             if (!install_hook()) goto end;
             write_marker(m2, scale, iv);
             scale_record_write(scale, iv);
-            ensure_threads_option();
+            apply_scale_options(scale);
             logline(T(L"更新完成。照平常啟動遊戲。", L"Updated. Start the game as usual."));
             ok = 1;
             goto end;
@@ -1057,17 +1122,17 @@ static DWORD WINAPI do_install(LPVOID _) {
         if (!MoveFileW(dst, bak)) { logline(T(L"無法備份原有的 winmm.dll。", L"Could not back up the existing winmm.dll.")); goto end; }
         logline(T(L"原有的 winmm.dll 已備份為 winmm.dll.hd_backup", L"The existing winmm.dll was kept as winmm.dll.hd_backup"));
     }
-    if (remote == 1) {   /* the pictures of this scale are already on disk (the other scale was in use, or an older install): no download, only the drawing hook */
+    if (remote == 1) {   /* the pictures of this scale are already on disk (the other scale was in use, or an older install): no download, only the HD program */
         char rv[64];
         int rec = scale_record_ver(gamedir, scale, rv);
         logline(T(L"檢查這裡是否已有 x%d 的完整圖片……", L"Checking whether the complete x%d pictures are already here ..."), scale);
         int have = rec ? (rv[0] && !ver_cmp(rv, pkgver) && scale_files_ok(0)) : scale_files_ok(1);
         if (have && load_hook(scale, 1)) {
-            logline(T(L"x%d 的圖片已經在這裡，不用重新下載，只換繪圖鉤子。", L"The x%d pictures are already here: nothing is downloaded, only the drawing hook is replaced."), scale);
+            logline(T(L"x%d 的圖片已經在這裡，不用重新下載，只換畫質程式。", L"The x%d pictures are already here: nothing is downloaded, only the HD program is replaced."), scale);
             if (!install_hook()) goto end;
             write_marker(mk, scale, pkgver);
             scale_record_write(scale, pkgver);
-            ensure_threads_option();
+            apply_scale_options(old_sc);
             logline(T(L"已切換到 x%d。照平常啟動遊戲；End 鍵開關 HD。", L"Switched to x%d. Start the game as usual; the End key switches HD on and off."), scale);
             ok = 1;
             goto end;
@@ -1115,10 +1180,10 @@ static DWORD WINAPI do_install(LPVOID _) {
             }
         }
     }
-    if (remote && load_hook(scale, remote == 1) && !install_hook()) logline(T(L"新版繪圖鉤子沒有裝成，會留用分卷檔裡的版本（之後可以按「更新」再試）。", L"The newer drawing hook was not installed; the one from the volumes stays (press Update to try again later)."));
+    if (remote && load_hook(scale, remote == 1) && !install_hook()) logline(T(L"新版畫質程式沒有裝成，會留用分卷檔裡的版本（之後可以按「套用更新」再試）。", L"The newer HD program was not installed; the one from the volumes stays (press Apply update to try again later)."));
     write_marker(mk, scale, pkgver);
     scale_record_write(scale, pkgver);
-    ensure_threads_option();
+    apply_scale_options(old_sc);
     logline(T(L"安裝完成。照平常啟動遊戲；End 鍵開關 HD。", L"Installed. Start the game as usual; the End key switches HD on and off."));
     ok = 1;
 end:
@@ -1148,7 +1213,7 @@ end:
 }
 
 /* ---- Remove with more than one scale on disk: keep the scale in use, remove the ticked others ----
- * The scale in use = the scale whose published drawing hook is winmm.dll (else the scale in the install marker); the marker's scale is kept too. Only f4u_hd\x<N> (and its x<N>_COMPLETE.txt) of ticked
+ * The scale in use = the scale whose published HD program is winmm.dll (else the scale in the install marker); the marker's scale is kept too. Only f4u_hd\x<N> (and its x<N>_COMPLETE.txt) of ticked
  * scales are deleted; nothing else is touched. /trim:18+36 does the same without the dialog (for tests and for the administrator restart). */
 static int trim_sel[3];                     /* the scales to remove (dialog or /trim:) */
 
@@ -1315,7 +1380,7 @@ end:
     return 0;
 }
 
-/* "Verify files" without the marker: which scale's pictures and which drawing hook are in the game folder. The active scale is the one whose hook is winmm.dll (the hook is made per scale);
+/* "Verify files" without the marker: which scale's pictures and which HD program are in the game folder. The active scale is the one whose hook is winmm.dll (the hook is made per scale);
    pictures of other scales may be on disk too. Reads every scale's manifest and hook json (local or online) and compares file sizes, and the SHA-256 of winmm.dll with the published hooks and
    with the winmm.dll inside each scale's package. Returns the scale whose hook is installed (0 = none / unknown) and the hash of that hook in `wm_ok` (what a verify of winmm.dll accepts). */
 static const wchar_t *pkgver_w(void) {
@@ -1364,14 +1429,14 @@ static int detect_installed(char *wm_ok) {
             wide_of(rv, w2, 80);
             if (!hasrec) logline(T(L"x%d：資料版本不明（沒有記錄，舊安裝或不是用本程式裝的）；網路上最新是 %ls。", L"x%d: picture data version unknown (no record: an older install or not installed by this program); the newest online is %ls."), sc, pkgver_w());
             else if (pkgver[0] && !ver_cmp(rv, pkgver)) logline(T(L"x%d：資料版本 %ls（已是最新）。", L"x%d: picture data version %ls (up to date)."), sc, w2);
-            else if (pkgver[0]) logline(T(L"x%d：資料版本 %ls；網路上最新是 %ls，可以按「更新」。", L"x%d: picture data version %ls; the newest online is %ls (press Update)."), sc, w2, pkgver_w());
+            else if (pkgver[0]) logline(T(L"x%d：資料版本 %ls；網路上最新是 %ls，可以按「套用更新」。", L"x%d: picture data version %ls; the newest online is %ls (press Apply update)."), sc, w2, pkgver_w());
             else logline(T(L"x%d：資料版本 %ls。", L"x%d: picture data version %ls."), sc, w2);
         }
-        if (hook_is) logline(T(L"x%d：winmm.dll 就是 x%d 的已發布繪圖鉤子 %ls  ← 目前使用的倍數", L"x%d: winmm.dll is the published x%d drawing hook %ls  <- the scale in use"), sc, sc, w1);
-        else if (pkg_is) logline(T(L"x%d：winmm.dll 是 x%d 套件內的繪圖鉤子（舊版）  ← 目前使用的倍數", L"x%d: winmm.dll is the drawing hook inside the x%d package (older)  <- the scale in use"), sc, sc);
+        if (hook_is) logline(T(L"x%d：winmm.dll 就是 x%d 的已發布畫質程式 %ls  ← 目前使用的倍數", L"x%d: winmm.dll is the published x%d HD program %ls  <- the scale in use"), sc, sc, w1);
+        else if (pkg_is) logline(T(L"x%d：winmm.dll 是 x%d 套件內的畫質程式（舊版）  ← 目前使用的倍數", L"x%d: winmm.dll is the HD program inside the x%d package (older)  <- the scale in use"), sc, sc);
     }
     if (!have_w) logline(T(L"這個資料夾沒有 winmm.dll：沒有啟用 HD。", L"There is no winmm.dll here: HD is not active."));
-    else if (!found) logline(T(L"winmm.dll 不是任何已發布的 x18 / x24 / x36 繪圖鉤子（可能是開發版或別的外掛）。", L"winmm.dll is not any published x18 / x24 / x36 drawing hook (a development build or another plug-in)."));
+    else if (!found) logline(T(L"winmm.dll 不是任何已發布的 x18 / x24 / x36 畫質程式（可能是開發版或別的外掛）。", L"winmm.dll is not any published x18 / x24 / x36 HD program (a development build or another plug-in)."));
     else logline(T(L"目前使用的是 x%d。", L"The scale in use is x%d."), found);
     logline(T(L"--- 逐檔核對 x%d ---", L"--- File check of x%d ---"), scale);
     return found;
@@ -1385,7 +1450,7 @@ static DWORD WINAPI do_verify(LPVOID _) {
     if (active && active != scale) logline(T(L"注意：你選的是 x%d，但目前使用的是 x%d；下面是 x%d 的核對結果。", L"Note: you chose x%d but x%d is in use; the check below is for x%d."), scale, active, scale);
     if (!load_source(scale)) goto end;
     load_hook(scale, 1);
-    marker_hook(gamedir, ihv, ihs);   /* a drawing hook installed later than the volumes: its hash is in the marker */
+    marker_hook(gamedir, ihv, ihs);   /* a HD program installed later than the volumes: its hash is in the marker */
     for (int i = 0; i < nitems; i++) if (wcscmp(items[i].rel, L"f4u_hd\\options.txt")) total += items[i].size;
     if (!total) total = 1;
     logline(T(L"檢查中（要幾分鐘）……", L"Checking (a few minutes) ..."));
@@ -1399,7 +1464,7 @@ static DWORD WINAPI do_verify(LPVOID _) {
         if (!sha256_file(p, hex, &done, total)) { logline(T(L"無法讀取：%ls", L"Cannot read: %ls"), items[i].rel); bad++; continue; }
         if (!wcscmp(items[i].rel, L"winmm.dll")) {   /* the hook of the marker, of this scale's package or the published hook of this scale are all right */
             if (!_stricmp(hex, items[i].hash) || (ihs[0] && !_stricmp(hex, ihs)) || (hk_hash[0] && !_stricmp(hex, hk_hash))) continue;
-            logline(T(L"不一致：%ls（這個倍數的繪圖鉤子不是已發布版本）", L"DIFFERENT: %ls (not a published drawing hook of this scale)"), items[i].rel);
+            logline(T(L"不一致：%ls（這個倍數的畫質程式不是已發布版本）", L"DIFFERENT: %ls (not a published HD program of this scale)"), items[i].rel);
             bad++;
             continue;
         }
@@ -1483,7 +1548,7 @@ static DWORD WINAPI do_check(LPVOID _) {
             if (si >= 0 && load_hook(scale, 1)) {
                 strcpy(av_hook[si], hk_ver);
                 wide_of(hk_ver, w, 80);
-                logline(T(L"網路上 x%d 的最新繪圖鉤子：%ls", L"Latest online drawing hook of x%d: %ls"), scale, w);
+                logline(T(L"網路上 x%d 的最新畫質程式：%ls", L"Latest online HD program of x%d: %ls"), scale, w);
             }
             ok = 1;
         } else logline(T(L"無法從下載網址取得版本：%ls", L"Could not get the version from the download address: %ls"), baseurl);
@@ -1608,7 +1673,7 @@ static DWORD WINAPI do_startup(LPVOID _) {
             wchar_t w1[80], w2[80];
             wide_of(av_ver[si], w1, 80);
             wide_of(av_hook[si][0] ? av_hook[si] : av_ver[si], w2, 80);
-            logline(T(L"已檢查網路上的更新。最新版本：資料 %ls、繪圖鉤子 %ls。", L"Checked for updates online. Newest: data %ls, drawing hook %ls."), w1, w2);
+            logline(T(L"已檢查網路上的更新。最新版本：資料 %ls、畫質程式 %ls。", L"Checked for updates online. Newest: data %ls, HD program %ls."), w1, w2);
         }
     }
     PostMessageW(hMain, WM_DONE, 1, 1);
@@ -1860,7 +1925,7 @@ static void update_buttons_text(void) {
     if (hook_btn && sc == hook_btn) cap = T(L"安裝／切換", L"Install / switch");
     else if (has && isc == sc && src) {
         int c = iver[0] ? ver_cmp(iver, aver) : -1;
-        cap = c < 0 ? (src == 2 ? T(L"更新（下載）", L"Update (download)") : T(L"更新", L"Update")) : c == 0 ? (hook_newer(sc, iver, d) ? T(L"更新鉤子（很小）", L"Update hook (small)") : T(L"重新安裝", L"Reinstall")) : T(L"安裝", L"Install");
+        cap = c < 0 ? (src == 2 ? T(L"套用更新（需下載）", L"Apply update (download)") : T(L"套用更新", L"Apply update")) : c == 0 ? (hook_newer(sc, iver, d) ? T(L"套用更新（約 0.25 MB）", L"Apply update (about 0.25 MB)") : T(L"重新安裝", L"Reinstall")) : T(L"安裝", L"Install");
     } else if (sc && !src && baseurl[0]) cap = T(L"下載並安裝／切換", L"Download / switch");
     else if (sc && src == 2) cap = T(L"下載並安裝／切換", L"Download / switch");
     SetWindowTextW(hInstall, cap);
@@ -2001,13 +2066,13 @@ static const wchar_t *about_text(void) {
        L"The pictures of the game (characters, monsters, ground, interface, effects) were upscaled by AI to 1.8 - 3.6 times and are stored in the folder f4u_hd in the game folder. Every time the game draws a picture, the winmm.dll of this tool looks first: if there is an AI-upscaled picture for it, that one is drawn on the screen; if not, the original is drawn.\r\n\r\n");
     AB(L"二、改了哪些檔案\r\n"
        L"只新增兩樣東西：\r\n"
-       L"  1. winmm.dll：一個小程式（繪圖鉤子），放在遊戲資料夾。\r\n"
+       L"  1. winmm.dll：一個小程式（畫質程式），放在遊戲資料夾。\r\n"
        L"  2. f4u_hd 資料夾：AI 放大圖片（*.bin）和設定檔 options.txt。\r\n"
        L"遊戲執行時還會寫一個記錄資料夾 f4u_blitlog（最大 20 MB，裡面沒有帳號、角色名、聊天或伺服器位址）。\r\n"
        L"遊戲原本的檔案（F4U.bin、Fantasy4U.exe、Launcher 等）一個都不修改。如果資料夾裡本來就有 winmm.dll，會先備份成 winmm.dll.hd_backup，按「移除」就會還原。\r\n\r\n",
        L"2. Which files are changed?\r\n"
        L"Only two things are added:\r\n"
-       L"  1. winmm.dll: a small program (a drawing hook) in the game folder.\r\n"
+       L"  1. winmm.dll: a small program (the HD drawing program) in the game folder.\r\n"
        L"  2. The folder f4u_hd: the AI-upscaled pictures (*.bin) and the settings file options.txt.\r\n"
        L"While you play, a log folder f4u_blitlog is also written (20 MB at most; no account names, chat or server addresses in it).\r\n"
        L"The original files of the game (F4U.bin, Fantasy4U.exe, the launcher ...) are not modified at all. If the folder already had a winmm.dll, it is saved as winmm.dll.hd_backup first and restored by \"Remove\".\r\n\r\n");
@@ -2035,12 +2100,12 @@ static const wchar_t *about_text(void) {
        L"winmm.dll 是 Windows 系統檔案的名字（聲音功能）。本工具的做法是：在遊戲資料夾放一個同名的 winmm.dll，讓遊戲先載入它，它再把其他工作交還給系統真正的 winmm.dll（見上圖）。外掛和木馬也常用同樣的方法，所以防毒軟體看到「同名的系統檔＋攔截畫圖」就容易誤報。另外安裝程式沒有數位簽章、會從網路下載並解壓大檔、還會寫進遊戲資料夾，也會被當成可疑。\r\n"
        L"解決方法：把遊戲資料夾（以及放安裝程式的資料夾）加入防毒軟體的「排除」清單，之後就可以如常使用。檔案有沒有被改過，可以用下載頁發佈說明裡的 SHA-256 核對。請只從官方下載頁取得。\r\n\r\n"
        L"六、自動更新\r\n"
-       L"每次開啟安裝程式時，它會自動到官方下載頁檢查更新：安裝程式本身（有新版會自動下載、核對 SHA-256 後替換自己，再重新開啟）、圖片資料和繪圖鉤子，並可在「最新版本新功能」按鈕看到新版的新功能。核對不符時不會替換，會保留原來的版本。沒有網路時會略過檢查，不影響使用。\r\n",
+       L"每次開啟安裝程式時，它會自動到官方下載頁檢查更新：安裝程式本身（有新版會自動下載、核對 SHA-256 後替換自己，再重新開啟）、圖片資料和畫質程式，並可在「最新版本新功能」按鈕看到新版的新功能。核對不符時不會替換，會保留原來的版本。沒有網路時會略過檢查，不影響使用。\r\n",
        L"5. Why does antivirus software warn?\r\n"
        L"winmm.dll is the name of a Windows system file (sound). This tool puts a file of the same name in the game folder, so the game loads it first, and it hands everything else back to the real winmm.dll of Windows (see the diagram). Cheats and trojans use the same trick, so an antivirus program that sees \"a system file name + watching the drawing\" easily gives a false alarm. The setup program is also not code-signed, downloads and unpacks big files and writes into the game folder, which looks suspicious too.\r\n"
        L"What to do: add the game folder (and the folder of the setup program) to the exclusions of your antivirus program; then it works as usual. You can check that a file is unchanged with the SHA-256 in the release notes of the download page. Please get it from the official download page only.\r\n\r\n"
        L"6. Automatic updates\r\n"
-       L"Every time you open the installer it checks the official download page: the installer itself (a newer build is downloaded, checked with its SHA-256, replaces itself and restarts), the picture data and the drawing hook; the button \"What's new\" shows the news of the newest version. If a check does not match, nothing is replaced and the old version stays. Without a network the check is skipped and nothing else is affected.\r\n");
+       L"Every time you open the installer it checks the official download page: the installer itself (a newer build is downloaded, checked with its SHA-256, replaces itself and restarts), the picture data and the HD program; the button \"What's new\" shows the news of the newest version. If a check does not match, nothing is replaced and the old version stays. Without a network the check is skipped and nothing else is affected.\r\n");
 #undef AB
     return b;
 }
@@ -2080,7 +2145,7 @@ static void open_about(void) {
 }
 
 /* ---- "What's new": the text of the release (fetched at start) or, offline, the text built into this program ---- */
-static HWND hNews, hNewsWin, hNewsEdit;
+static HWND hNews, hNewsWin, hNewsEdit, hTuneBtn, hMoreBtn;   /* hTuneBtn: the "FPS tuning" button (the window is below) */
 static LRESULT CALLBACK news_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_SIZE:
@@ -2118,26 +2183,26 @@ static const wchar_t *news_text(void) {
         wchar_t w1[80], w2[80];
         wide_of(av_ver[i], w1, 80);
         wide_of(av_hook[i][0] ? av_hook[i] : av_ver[i], w2, 80);
-        swprintf(line, 300, T(L"x%d：最新資料 %ls，最新繪圖鉤子 %ls\r\n", L"x%d: newest data %ls, newest drawing hook %ls\r\n"), SCALES[i], w1, w2);
+        swprintf(line, 300, T(L"x%d：最新資料 %ls，最新畫質程式 %ls\r\n", L"x%d: newest data %ls, newest HD program %ls\r\n"), SCALES[i], w1, w2);
         wcscat(b, line);
     }
     wcscat(b, L"\r\n");
     const char *online = zh ? wn_zh : wn_en;
     if (online[0]) { news_add_utf8(b, 12000, online); return b; }
     wcscat(b, T(L"這一版的新功能\r\n"
-                L"  • 安裝程式啟動時會自動檢查更新：安裝程式本身（有新版會自動替換）、圖片資料、繪圖鉤子，並在這裡顯示最新版本的新功能。\r\n"
+                L"  • 安裝程式啟動時會自動檢查更新：安裝程式本身（有新版會自動替換）、圖片資料、畫質程式，並在這裡顯示最新版本的新功能。\r\n"
                 L"  • 遊戲時間下方多一行 FPS（常駐）。30 為 OEM 遊戲最高支援的速度，看到 30 就是滿速。\r\n"
                 L"  • 按 End 時，介面文字和聊天欄圖示也會一起切換。\r\n"
                 L"  • 修正下雨、下雪時，畫面一塊一塊短暫變回原圖的問題。\r\n"
                 L"  • 新增「這是什麼？」說明視窗和圖解、內置前後對照圖、多螢幕偵測（請把視窗移到你玩遊戲的螢幕）。\r\n"
-                L"  • 繪圖鉤子獨立成小檔案，以後更新鉤子只需下載約 0.1 MB。\r\n",
+                L"  • 畫質程式獨立成小檔案，以後套用更新只需下載約 0.25 MB。\r\n",
                 L"What is new in this version\r\n"
-                L"  • The installer checks for updates when it starts: itself (a newer version replaces it automatically), the picture data and the drawing hook, and shows the news of the newest version here.\r\n"
+                L"  • The installer checks for updates when it starts: itself (a newer version replaces it automatically), the picture data and the HD program, and shows the news of the newest version here.\r\n"
                 L"  • An FPS line under the in-game clock (always on). 30 is the highest speed the OEM game supports, so 30 means full speed.\r\n"
                 L"  • The End key also switches the interface texts and the chat-bar icons.\r\n"
                 L"  • Fixed: in rain and snow, parts of the screen showed the original picture for a moment.\r\n"
                 L"  • New \"What is this?\" window with a diagram, built-in before / after pictures, multi-monitor detection (move the window to the monitor you play on).\r\n"
-                L"  • The drawing hook is a small separate file; a hook update downloads only about 0.1 MB.\r\n"));
+                L"  • The HD program is a small separate file; applying its update downloads only about 0.25 MB.\r\n"));
     return b;
 }
 static void open_news(void) {
@@ -2165,11 +2230,506 @@ static void open_news(void) {
     SendMessageW(hNewsWin, WM_SIZE, 0, MAKELPARAM(r.right, r.bottom));
 }
 
+/* ---- the "FPS tuning" window (plan 2.6, user request 2026-12-02): the drawing thread number, all_cores, and the analysis of the player's own logs (hd_summary.h) ---- */
+#include "hd_summary.h"
+enum { ID_T_APPLY = 301, ID_T_ANALYSE, ID_T_Q0, ID_T_Q1, ID_T_Q2, ID_T_Q3, ID_T_CLOSE, ID_T_ALL };
+static HWND hTune, hTuneState, hTuneThreads, hTuneCur, hTuneAll, hTuneWarn, hTuneOut, hTuneQ[4];
+static int tune_done, tune_logical, tune_sc, tune_quick[4];
+static HdSum tune_sums[40];
+
+static void tune_options_path(wchar_t *out) {
+    wchar_t d[MAX_PATH];
+    cleaned_path(d);
+    join(out, d, L"f4u_hd\\options.txt");
+}
+
+static const wchar_t *tune_opt_probe(void) {
+    static wchar_t p[MAX_PATH];
+    tune_options_path(p);
+    return p;
+}
+
+static void tune_say(const wchar_t *text) { SetWindowTextW(hTuneOut, text); }
+
+/* The red warning under the all_cores check box: shown while it is unticked (user request 2026-12-02). */
+static void tune_update_warn(void) {
+    ShowWindow(hTuneWarn, SendMessageW(hTuneAll, BM_GETCHECK, 0, 0) == BST_CHECKED ? SW_HIDE : SW_SHOW);
+}
+
+/* What options.txt holds now, and the controls set to it (the scale's starting number when threads is missing or 0). */
+/* The line under the threads box: the thread number options.txt holds right now (user request 2026-12-02). */
+static void tune_update_cur(void) {
+    wchar_t p[MAX_PATH], t[200];
+    int th = -1;
+    tune_options_path(p);
+    char *txt = hdo_read(p, NULL);
+    if (txt) { hdo_get(txt, "threads", &th); free(txt); }
+    if (!file_exists(p)) swprintf(t, 200, T(L"目前還沒有設定檔（options.txt）。", L"There is no settings file (options.txt) yet."));
+    else if (th < 0) swprintf(t, 200, T(L"目前設定檔沒有 threads 這一行（外掛自動決定執行緒數）。", L"The settings file has no threads line (the HD program decides the number)."));
+    else if (th == 0) swprintf(t, 200, T(L"目前設定檔的執行緒數是 0（外掛自動決定）。", L"The thread number in the settings file is 0 (the HD program decides)."));
+    else swprintf(t, 200, T(L"目前設定檔的執行緒數是 %d。", L"The thread number in the settings file is %d."), th);
+    SetWindowTextW(hTuneCur, t);
+}
+
+static void tune_show_state(void) {
+    wchar_t p[MAX_PATH], t[300], num[16];
+    int th = -1, ac = -1;
+    tune_options_path(p);
+    char *txt = hdo_read(p, NULL);
+    if (txt) { hdo_get(txt, "threads", &th); hdo_get(txt, "all_cores", &ac); free(txt); }
+    if (!file_exists(p)) swprintf(t, 300, T(L"options.txt：還沒有（請先安裝 AI HD，或這個資料夾不是遊戲資料夾）。這台電腦有 %d 個邏輯處理器。", L"options.txt: not there yet (install AI HD first, or this is not the game folder). This PC has %d logical processors."), tune_logical);
+    else swprintf(t, 300, T(L"這台電腦有 %d 個邏輯處理器。", L"This PC has %d logical processors."), tune_logical);
+    SetWindowTextW(hTuneState, t);
+    /* the box shows the number now in the file (the scale's starting number when there is none); the player types a new one */
+    swprintf(num, 16, L"%d", th > 0 ? th : hdo_default_threads(tune_sc, tune_logical));
+    SetWindowTextW(hTuneThreads, num);
+    tune_update_cur();
+    SendMessageW(hTuneAll, BM_SETCHECK, ac == 0 ? BST_UNCHECKED : BST_CHECKED, 0);
+    tune_update_warn();
+}
+
+static void tune_apply(void) {
+    wchar_t p[MAX_PATH], buf[32], dir[MAX_PATH], msg[500];
+    GetWindowTextW(hTuneThreads, buf, 32);
+    int n = _wtoi(buf), lim = hds_limit(tune_logical), clamped = 0;
+    if (n < 1) { n = hds_start(tune_logical); clamped = 1; }
+    if (n > lim) { n = lim; clamped = 1; }
+    cleaned_path(dir);
+    join(p, dir, L"f4u_hd");
+    if (!file_exists(p)) { tune_say(T(L"這個資料夾還沒有安裝 AI HD（沒有 f4u_hd 資料夾），先按主視窗的「安裝」。", L"AI HD is not installed in this folder (no f4u_hd folder). Press Install in the main window first.")); return; }
+    tune_options_path(p);
+    int ac = SendMessageW(hTuneAll, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    if (!hdo_set(p, "threads", n) || !hdo_set(p, "all_cores", ac)) { tune_say(T(L"寫不進 options.txt（檔案被鎖住或沒有寫入權限）。", L"Could not write options.txt (locked, or no permission).")); return; }
+    swprintf(buf, 32, L"%d", n);
+    SetWindowTextW(hTuneThreads, buf);
+    swprintf(msg, 500, T(L"已寫入 options.txt：threads=%d、all_cores=%d。%ls重新啟動遊戲後才會生效；這次玩完請留著 f4u_blitlog\\summary.txt，換下一個數字再玩一次，然後按「分析我的記錄」。", L"Written to options.txt: threads=%d, all_cores=%d.%ls The game must be restarted for it to apply; keep f4u_blitlog\\summary.txt after this run, play again with the next number, then press \"Analyse my logs\"."), n, ac,
+             clamped ? T(L"（數字超出範圍，已改成這台電腦的上限／起始值。）", L" (The number was out of range and was set to this PC's limit / start.)") : L"");
+    tune_say(msg);
+    tune_update_cur();
+    logline(T(L"FPS優化：options.txt 寫入 threads=%d、all_cores=%d。", L"FPS tuning: options.txt written with threads=%d, all_cores=%d."), n, ac);
+}
+
+static void tune_analyse(void) {
+    static wchar_t out[9000];
+    wchar_t dir[MAX_PATH];
+    cleaned_path(dir);
+    int n = hds_collect(dir, tune_sums, 40);
+    wchar_t head[900];
+    swprintf(head, 900, T(L"這台電腦：%d 個邏輯處理器；起始執行緒數 %d（每個倍數都一樣）；最多 %d。\r\n找到 %d 份可分析的記錄（f4u_blitlog 資料夾，換倍數時舊記錄會自動改名保存）。\r\n\r\n", L"This PC: %d logical processors; starting threads %d (the same for every scale); at most %d.\r\nFound %d log(s) to analyse (folder f4u_blitlog; an old log is renamed and kept when the scale is switched).\r\n\r\n"),
+             tune_logical, hds_start(tune_logical), hds_limit(tune_logical), n);
+    wcscpy(out, head);
+    {   /* what options.txt says now: the number the player has set (and may not have played yet) */
+        wchar_t op[MAX_PATH];
+        int cfg = 0;
+        tune_options_path(op);
+        char *ot = hdo_read(op, NULL);
+        if (ot) { hdo_get(ot, "threads", &cfg); free(ot); }
+        else wcscat(out, T(L"這個資料夾還沒有 options.txt（裝好 AI HD 才會有）。\r\n", L"This folder has no options.txt yet (it appears when AI HD is installed).\r\n"));
+        hds_advise_cfg(tune_sums, n, tune_logical, cfg, zh, out + wcslen(out), (int)(9000 - wcslen(out)));
+    }
+    tune_say(out);
+}
+
+static LRESULT CALLBACK tune_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case ID_T_APPLY: tune_apply(); return 0;
+        case ID_T_ALL: tune_update_warn(); return 0;
+        case ID_T_ANALYSE: tune_analyse(); return 0;
+        case ID_T_Q0: case ID_T_Q1: case ID_T_Q2: case ID_T_Q3: {
+            wchar_t b[16];
+            swprintf(b, 16, L"%d", tune_quick[LOWORD(wp) - ID_T_Q0]);
+            SetWindowTextW(hTuneThreads, b);
+            return 0;
+        }
+        case ID_T_CLOSE: case IDCANCEL: tune_done = 1; return 0;
+        }
+        break;
+    case WM_CLOSE: tune_done = 1; return 0;
+    case WM_CTLCOLORSTATIC:   /* the warning is red */
+        if ((HWND)lp == hTuneWarn) {
+            SetTextColor((HDC)wp, RGB(200, 0, 0));
+            SetBkMode((HDC)wp, TRANSPARENT);
+            return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
+        }
+        break;
+    }
+    return DefWindowProcW(w, m, wp, lp);
+}
+
+static HWND tune_child(const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y, int w, int h, int id) {
+    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), hTune, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
+    SendMessageW(c, WM_SETFONT, (WPARAM)hFont, TRUE);
+    return c;
+}
+
+/* ---- the flow chart of the FPS tuning (user request 2026-12-02): choose the scale > 2 or more logs with different thread numbers? (no: play again with another number) > analyse > suggestion > Apply.
+   Drawn with GDI in a child window of the tuning window, in 320 x 420 logical pixels scaled by S(); Traditional Chinese or English as the installer's language. ---- */
+#define CH_W 320
+#define CH_H 420
+
+static void chart_box(HDC dc, int x, int y, int w, int h, COLORREF fill, COLORREF line, COLORREF text, const wchar_t *title, const wchar_t *l1, const wchar_t *l2) {
+    HBRUSH b = CreateSolidBrush(fill);
+    HPEN p = CreatePen(PS_SOLID, 1, line);
+    HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, p);
+    RoundRect(dc, S(x), S(y), S(x + w), S(y + h), S(10), S(10));
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(b);
+    DeleteObject(p);
+    const wchar_t *lines[3] = { title, l1, l2 };
+    int n = 1 + (l1 != NULL) + (l2 != NULL), lh = 16, top = y + (h - (n * lh)) / 2;
+    SetBkMode(dc, TRANSPARENT);
+    for (int i = 0; i < n; i++) {
+        RECT r = { S(x + 4), S(top + i * lh), S(x + w - 4), S(top + (i + 1) * lh) };
+        SelectObject(dc, i == 0 ? hBold : hFont);
+        SetTextColor(dc, i == 0 ? text : line);
+        DrawTextW(dc, lines[i], -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+}
+
+/* a line from (x1,y1) to (x2,y2) with an arrow head at the end; horizontal or vertical segments only */
+static void chart_arrow(HDC dc, int x1, int y1, int x2, int y2) {
+    HPEN p = CreatePen(PS_SOLID, 1, RGB(95, 94, 90));
+    HBRUSH b = CreateSolidBrush(RGB(95, 94, 90));
+    HGDIOBJ op = SelectObject(dc, p), ob = SelectObject(dc, b);
+    MoveToEx(dc, S(x1), S(y1), NULL);
+    LineTo(dc, S(x2), S(y2));
+    int dx = x2 > x1 ? 1 : x2 < x1 ? -1 : 0, dy = y2 > y1 ? 1 : y2 < y1 ? -1 : 0;
+    POINT t[3];
+    t[0].x = S(x2); t[0].y = S(y2);
+    t[1].x = S(x2 - 7 * dx - 3 * dy); t[1].y = S(y2 - 7 * dy - 3 * dx);
+    t[2].x = S(x2 - 7 * dx + 3 * dy); t[2].y = S(y2 - 7 * dy + 3 * dx);
+    Polygon(dc, t, 3);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(p);
+    DeleteObject(b);
+}
+
+static void chart_line(HDC dc, int x1, int y1, int x2, int y2) {
+    HPEN p = CreatePen(PS_SOLID, 1, RGB(95, 94, 90));
+    HGDIOBJ op = SelectObject(dc, p);
+    MoveToEx(dc, S(x1), S(y1), NULL);
+    LineTo(dc, S(x2), S(y2));
+    SelectObject(dc, op);
+    DeleteObject(p);
+}
+
+static void chart_text(HDC dc, int x, int y, int w, const wchar_t *s, UINT align) {
+    RECT r = { S(x), S(y), S(x + w), S(y + 16) };
+    SelectObject(dc, hFont);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(68, 68, 65));
+    DrawTextW(dc, s, -1, &r, align | DT_SINGLELINE | DT_NOPREFIX);
+}
+
+static void chart_paint(HDC dc) {
+    const COLORREF teal_f = RGB(225, 245, 238), teal_l = RGB(15, 110, 86), teal_t = RGB(8, 80, 65);
+    const COLORREF pur_f = RGB(238, 237, 254), pur_l = RGB(83, 74, 183), pur_t = RGB(60, 52, 137);
+    const COLORREF gry_f = RGB(241, 239, 232), gry_l = RGB(95, 94, 90), gry_t = RGB(68, 68, 65);
+    /* the main column x 6..166, the side box x 184..316 */
+    chart_box(dc, 4, 8, 166, 44, teal_f, teal_l, teal_t, T(L"選擇目前倍數", L"Pick the scale in use"), T(L"x18 / x24 / x36", L"x18 / x24 / x36"), NULL);
+    chart_arrow(dc, 87, 52, 87, 90);
+    chart_box(dc, 4, 92, 166, 64, pur_f, pur_l, pur_t, T(L"有 2 個以上不同", L"2 or more logs with"), T(L"執行緒數的記錄？", L"different thread numbers?"), T(L"（同一個倍數）", L"(same scale)"));
+    chart_arrow(dc, 170, 124, 190, 124);
+    chart_text(dc, 165, 106, 30, T(L"否", L"No"), DT_CENTER);
+    chart_box(dc, 190, 98, 128, 52, gry_f, gry_l, gry_t, T(L"改用別的執行緒數", L"Play again with"), T(L"重啟遊戲再玩一次", L"a different number"), T(L"約 3 分鐘", L"restart, about 3 min"));
+    chart_line(dc, 254, 98, 254, 74);
+    chart_arrow(dc, 254, 74, 93, 74);
+    chart_text(dc, 100, 56, 154, T(L"玩完回來再確認", L"after playing, check again"), DT_CENTER);
+    chart_arrow(dc, 87, 156, 87, 196);
+    chart_text(dc, 93, 166, 40, T(L"是", L"Yes"), DT_LEFT);
+    chart_box(dc, 4, 198, 166, 44, teal_f, teal_l, teal_t, T(L"進行分析", L"Analyse"), T(L"按「分析我的記錄」", L"Analyse my logs"), NULL);
+    chart_arrow(dc, 87, 242, 87, 274);
+    chart_box(dc, 4, 276, 166, 44, teal_f, teal_l, teal_t, T(L"建議", L"Suggestion"), T(L"最小且在最快 5% 內的數字", L"smallest within 5% of best"), NULL);
+    chart_arrow(dc, 87, 320, 87, 352);
+    chart_box(dc, 4, 354, 166, 58, teal_f, teal_l, teal_t, T(L"按「套用」", L"Press Apply"), T(L"寫入 options.txt", L"writes options.txt"), T(L"重新啟動遊戲才生效", L"applies after a restart"));
+    chart_text(dc, 190, 168, 128, T(L"灰色：在遊戲裡玩", L"grey: in the game"), DT_LEFT);
+    chart_text(dc, 190, 188, 128, T(L"綠色：在這個視窗做", L"green: in this window"), DT_LEFT);
+    chart_text(dc, 190, 208, 128, T(L"紫色：分析自動判斷", L"purple: auto check"), DT_LEFT);
+}
+
+static LRESULT CALLBACK chart_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(w, &ps);
+        chart_paint(dc);
+        EndPaint(w, &ps);
+        return 0;
+    }
+    return DefWindowProcW(w, m, wp, lp);
+}
+
+static void open_tuning(void) {
+    wchar_t d[MAX_PATH];
+    char cver[64];
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    tune_logical = (int)si.dwNumberOfProcessors;
+    cleaned_path(d);
+    tune_sc = 0;
+    marker_info(d, &tune_sc, cver);
+    if (!tune_sc) tune_sc = chosen();
+    static int registered = 0;
+    if (!registered) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.lpfnWndProc = tune_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"F4UHDTune";
+        RegisterClassW(&wc);
+        wc.lpfnWndProc = chart_proc;
+        wc.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
+        wc.lpszClassName = L"F4UHDTuneChart";
+        RegisterClassW(&wc);
+        registered = 1;
+    }
+    const int lw = 580, cw = lw + 16 + CH_W + 16, ch = 680;   /* lw: the left part (text, controls, output); the flow chart is on the right */
+    RECT r = { 0, 0, S(cw), S(ch) };
+    AdjustWindowRect(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE);
+    RECT mr;
+    GetWindowRect(hMain, &mr);
+    int x = mr.left + ((mr.right - mr.left) - (r.right - r.left)) / 2, y = mr.top + 30;
+    {   /* inside the work area (a small screen) */
+        RECT wa;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        int ww = r.right - r.left, wh = r.bottom - r.top;
+        if (x + ww > wa.right) x = wa.right - ww;
+        if (y + wh > wa.bottom) y = wa.bottom - wh;
+        if (x < wa.left) x = wa.left;
+        if (y < wa.top) y = wa.top;
+    }
+    hTune = CreateWindowExW(WS_EX_DLGMODALFRAME, L"F4UHDTune", T(L"FPS優化", L"FPS tuning"), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, r.right - r.left, r.bottom - r.top, hMain, NULL, GetModuleHandleW(NULL), NULL);
+    wchar_t info[3200];
+    swprintf(info, 3200, T(L"怎麼調整繪圖執行緒數（讓 AI HD 畫面更順）：\r\n"
+                           L"1. 先從 8 開始試。安裝程式替每個倍數預設的起始數都是 8；邏輯處理器少於 8 個的電腦，就用它自己的處理器數量。\r\n"
+                           L"2. 玩一段：去一些多怪物的地方，不停放技能或魔法（約 3 分鐘，同一個地方）。不順的話再往上調一步：8 → 10 → 12，最多 16（超過 16 沒有幫助，只會多花時間）。\r\n"
+                           L"3. 每個倍數都要用不同的執行緒數各玩一次，各留一份記錄（f4u_blitlog\\summary.txt；換倍數時舊記錄會自動改名保存），再按「分析我的記錄」，才看得出哪個數字最好。\r\n"
+                           L"4. 改完數字要重新啟動遊戲才會生效。遊戲本身的上限約 30 FPS，到 30 就不會更快。\r\n"
+                           L"5. 勾選「讓遊戲使用處理器上自定義的執行緒」（all_cores），才會解除啟動器把遊戲限制在單一處理器上的限制，你設的執行緒數才有作用；建議保持勾選。",
+                           L"How to tune the drawing threads (for a smoother AI HD picture):\r\n"
+                           L"1. Start from 8. The installer sets 8 as the starting number for every scale; a PC with fewer than 8 logical processors uses its own number of processors.\r\n"
+                           L"2. Play for a while: go where there are many monsters and keep casting skills or magic (about 3 minutes, in the same place). If it is not smooth, go up one step: 8 -> 10 -> 12, at most 16 (more than 16 does not help, it only costs time).\r\n"
+                           L"3. For each scale, play once with each different thread number and keep each log (f4u_blitlog\\summary.txt; the old log is renamed and kept when you switch scale), then press \"Analyse my logs\": only then can the best number be seen.\r\n"
+                           L"4. Restart the game after changing the number. The game itself is limited to about 30 FPS; at 30 it cannot get faster.\r\n"
+                           L"5. Tick \"Use the custom thread number\" (all_cores): it lifts the launcher's limit that keeps the game on a single processor, so the thread number you set can take effect (keep it ticked)."));
+    tune_child(L"STATIC", info, 0, 16, 10, lw - 32, 256, 0);
+    hTuneState = tune_child(L"STATIC", L"", 0, 16, 272, lw - 32, 20, 0);
+    tune_child(L"STATIC", T(L"執行緒數：", L"Threads:"), 0, 16, 300, 80, 22, 0);
+    hTuneThreads = tune_child(L"EDIT", L"", WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP, 96, 296, 56, 26, 0);
+    hTuneCur = tune_child(L"STATIC", L"", 0, 16, 326, lw - 32, 20, 0);
+    int lim = hds_limit(tune_logical);
+    tune_quick[0] = hds_start(tune_logical); tune_quick[1] = 10; tune_quick[2] = 12; tune_quick[3] = 16;   /* the preset buttons: 8, 10, 12, 16 (only here, not in the installer) */
+    for (int i = 0; i < 4; i++) {
+        wchar_t b[16];
+        swprintf(b, 16, L"%d", tune_quick[i]);
+        hTuneQ[i] = tune_child(L"BUTTON", b, BS_PUSHBUTTON | WS_TABSTOP, 162 + 46 * i, 296, 42, 26, ID_T_Q0 + i);
+        if (tune_quick[i] > lim || (i > 0 && tune_logical < 8)) ShowWindow(hTuneQ[i], SW_HIDE);
+    }
+    hTuneAll = tune_child(L"BUTTON", T(L"讓遊戲使用處理器上自定義的執行緒（all_cores）", L"Use the custom thread number (all_cores)"), BS_AUTOCHECKBOX | WS_TABSTOP, 16, 350, lw - 32, 26, ID_T_ALL);
+    hTuneWarn = tune_child(L"STATIC", T(L"停用此勾選後，只使用單一執行緒，遊戲 FPS 明顯下降。建議啟用。", L"If this is unticked, only a single thread is used and the game's FPS drops noticeably. Keeping it ticked is recommended."), 0, 36, 378, lw - 56, 34, 0);
+    tune_child(L"BUTTON", T(L"套用（寫入 options.txt）", L"Apply (write options.txt)"), BS_DEFPUSHBUTTON | WS_TABSTOP, 16, 416, 200, 34, ID_T_APPLY);
+    tune_child(L"BUTTON", T(L"分析我的記錄", L"Analyse my logs"), BS_PUSHBUTTON | WS_TABSTOP, 224, 416, 180, 34, ID_T_ANALYSE);
+    tune_child(L"BUTTON", T(L"關閉", L"Close"), BS_PUSHBUTTON | WS_TABSTOP, 468, 416, 96, 34, ID_T_CLOSE);
+    hTuneOut = tune_child(L"EDIT", L"", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 16, 462, lw - 32, ch - 462 - 16, 0);
+    CreateWindowExW(WS_EX_CLIENTEDGE, L"F4UHDTuneChart", L"", WS_CHILD | WS_VISIBLE, S(lw + 16), S(10), S(CH_W + 4), S(CH_H + 4), hTune, NULL, GetModuleHandleW(NULL), NULL);
+    tune_show_state();
+    if (open_tune == 2) tune_analyse();   /* /tuning:analyse (test shots) */
+    else if (!file_exists(tune_opt_probe())) tune_say(T(L"這個資料夾還沒有 options.txt，表示你還沒有在 HD 狀況下玩過。請先按主視窗的「安裝」裝好 AI HD，用它進遊戲玩一段，去一些多怪物的地方，不停放技能或魔法（約 3 分鐘，同一個地方），結束遊戲後回到這裡，按「分析我的記錄」。", L"This folder has no options.txt, which means you have not played with HD yet. Install AI HD with the main window's Install button, play the game with it for a while, go where there are many monsters and keep casting skills or magic (about 3 minutes, in the same place), quit the game, then come back here and press \"Analyse my logs\"."));
+    else tune_say(T(L"選好數字按「套用」；玩完一次後按「分析我的記錄」。這個視窗只改 options.txt 裡的 threads 和 all_cores 兩行，其他設定不動。", L"Pick a number and press Apply; after a play press \"Analyse my logs\". This window changes only the threads and all_cores lines of options.txt; the other settings stay."));
+    tune_done = 0;
+    EnableWindow(hMain, FALSE);
+    MSG msg;
+    while (!tune_done && GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (!IsDialogMessageW(hTune, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    }
+    EnableWindow(hMain, TRUE);
+    DestroyWindow(hTune);
+    hTune = NULL;
+    SetForegroundWindow(hMain);
+}
+
+/* ---- the "Other tweaks" window (user requests 2026-12-03): (1) the thickness of the in-game map lines (HOME key): 1 / 1.2 / 1.5 = map_line_width 100 / 120 / 150 (the hook draws solid lines, 120 by default);
+   (2) the system cursor on / off (options.txt system_cursor, on by default); (3) the OEM cursor trail on / off (options.txt pointer_trail, off by default). Every click writes options.txt at once; the player
+   restarts the game. ---- */
+enum { ID_M_B0 = 401, ID_M_B1, ID_M_B2, ID_M_SC, ID_M_TR, ID_M_CLOSE };
+static HWND hMore, hMoreCur, hMoreOut, hMoreB[3], hMoreScCur, hMoreScBtn, hMoreTrCur, hMoreTrBtn;
+static int more_done;
+static const int more_val[3] = { 100, 120, 150 };
+
+static void more_options_path(wchar_t *out) { tune_options_path(out); }
+
+/* the width in options.txt now: -1 = map_line_solid=0 (the old soft redraw), else the number (120 when the line is missing: the hook's default) */
+static int more_current(void) {
+    wchar_t p[MAX_PATH];
+    int solid = 1, w = 120;
+    more_options_path(p);
+    char *t = hdo_read(p, NULL);
+    if (t) {
+        hdo_get(t, "map_line_solid", &solid);
+        hdo_get(t, "map_line_width", &w);
+        free(t);
+    }
+    return solid == 0 ? -1 : w;
+}
+
+/* an on / off line of options.txt: the value when the line is there (0 or 1), else def */
+static int more_flag(const char *key, int def) {
+    wchar_t p[MAX_PATH];
+    int v = def;
+    more_options_path(p);
+    char *t = hdo_read(p, NULL);
+    if (t) {
+        int x;
+        if (hdo_get(t, key, &x)) v = x != 0;
+        free(t);
+    }
+    return v;
+}
+
+static void more_fmt(int w, wchar_t *out, int n) {   /* 100 -> 1, 120 -> 1.2, 135 -> 1.35 */
+    if (w % 100 == 0) swprintf(out, n, L"%d", w / 100);
+    else if (w % 10 == 0) swprintf(out, n, L"%d.%d", w / 100, (w % 100) / 10);
+    else swprintf(out, n, L"%d.%02d", w / 100, w % 100);
+}
+
+static void more_show(void) {
+    wchar_t t[300], f[16];
+    int cur = more_current();
+    if (cur < 0) swprintf(t, 300, T(L"目前設定：地圖線關閉實線（options.txt 有 map_line_solid=0，用舊的柔和重繪）。按下面任一個鈕就改回實線。", L"Current setting: solid map lines are off (options.txt has map_line_solid=0, the old soft redraw). Press any button below to switch solid lines back on."));
+    else { more_fmt(cur, f, 16); swprintf(t, 300, T(L"目前設定：實線粗度 %ls（map_line_width=%d）。", L"Current setting: solid line thickness %ls (map_line_width=%d)."), f, cur); }
+    SetWindowTextW(hMoreCur, t);
+    for (int i = 0; i < 3; i++) {
+        wchar_t b[48];
+        more_fmt(more_val[i], f, 16);
+        swprintf(b, 48, L"%ls%ls%ls", cur == more_val[i] ? L"\x25cf " : L"", f, i == 0 ? T(L"（OEM 原樣）", L" (OEM)") : L"");
+        SetWindowTextW(hMoreB[i], b);
+    }
+    int sc = more_flag("system_cursor", 1), tr = more_flag("pointer_trail", 0);
+    SetWindowTextW(hMoreScCur, sc ? T(L"目前設定：開啟（預設）", L"Current setting: on (default)") : T(L"目前設定：關閉", L"Current setting: off"));
+    SetWindowTextW(hMoreScBtn, sc ? T(L"改為關閉系統游標", L"Switch the system cursor off") : T(L"改為開啟系統游標", L"Switch the system cursor on"));
+    SetWindowTextW(hMoreTrCur, tr ? T(L"目前設定：開啟", L"Current setting: on") : T(L"目前設定：關閉（預設）", L"Current setting: off (default)"));
+    SetWindowTextW(hMoreTrBtn, tr ? T(L"改為關閉游標殘影", L"Switch the cursor trail off") : T(L"改為開啟游標殘影", L"Switch the cursor trail on"));
+}
+
+/* writes one line of options.txt; false (with the message shown) when AI HD is not installed here or the file is locked */
+static int more_write(const char *key, int value, const char *key2, int value2) {
+    wchar_t p[MAX_PATH], dir[MAX_PATH];
+    cleaned_path(dir);
+    join(p, dir, L"f4u_hd");
+    if (!file_exists(p)) { SetWindowTextW(hMoreOut, T(L"這個資料夾還沒有安裝 AI HD（沒有 f4u_hd 資料夾），先按主視窗的「安裝」。", L"AI HD is not installed in this folder (no f4u_hd folder). Press Install in the main window first.")); return 0; }
+    more_options_path(p);
+    if (!hdo_set(p, key, value) || (key2 && !hdo_set(p, key2, value2))) { SetWindowTextW(hMoreOut, T(L"寫不進 options.txt（檔案被鎖住或沒有寫入權限）。", L"Could not write options.txt (locked, or no permission).")); return 0; }
+    return 1;
+}
+
+static void more_pick(int i) {
+    wchar_t msg[400];
+    if (!more_write("map_line_solid", 1, "map_line_width", more_val[i])) return;
+    swprintf(msg, 400, T(L"已寫入 options.txt：map_line_solid=1、map_line_width=%d。重新啟動遊戲後才會生效。", L"Written to options.txt: map_line_solid=1, map_line_width=%d. The game must be restarted for it to apply."), more_val[i]);
+    SetWindowTextW(hMoreOut, msg);
+    more_show();
+    logline(T(L"其它調整：options.txt 寫入 map_line_solid=1、map_line_width=%d。", L"Other tweaks: options.txt written with map_line_solid=1, map_line_width=%d."), more_val[i]);
+}
+
+static void more_toggle(const char *key, int def, const wchar_t *what) {
+    wchar_t msg[400];
+    int nv = !more_flag(key, def);
+    if (!more_write(key, nv, NULL, 0)) return;
+    swprintf(msg, 400, T(L"已寫入 options.txt：%hs=%d（%ls%ls）。重新啟動遊戲後才會生效。", L"Written to options.txt: %hs=%d (%ls %ls). The game must be restarted for it to apply."), key, nv, what, nv ? T(L"開啟", L"on") : T(L"關閉", L"off"));
+    SetWindowTextW(hMoreOut, msg);
+    more_show();
+    logline(T(L"其它調整：options.txt 寫入 %hs=%d。", L"Other tweaks: options.txt written with %hs=%d."), key, nv);
+}
+
+static LRESULT CALLBACK more_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case ID_M_B0: case ID_M_B1: case ID_M_B2: more_pick(LOWORD(wp) - ID_M_B0); return 0;
+        case ID_M_SC: more_toggle("system_cursor", 1, T(L"系統游標", L"system cursor")); return 0;
+        case ID_M_TR: more_toggle("pointer_trail", 0, T(L"游標殘影", L"cursor trail")); return 0;
+        case ID_M_CLOSE: case IDCANCEL: more_done = 1; return 0;
+        }
+        break;
+    case WM_CLOSE: more_done = 1; return 0;
+    }
+    return DefWindowProcW(w, m, wp, lp);
+}
+
+static HWND more_child(const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y, int w, int h, int id) {
+    HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), hMore, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
+    SendMessageW(c, WM_SETFONT, (WPARAM)hFont, TRUE);
+    return c;
+}
+
+static void open_more_window(void) {
+    static int registered = 0;
+    if (!registered) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.lpfnWndProc = more_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"F4UHDMore";
+        RegisterClassW(&wc);
+        registered = 1;
+    }
+    const int cw = 520, ch = 620;
+    RECT r = { 0, 0, S(cw), S(ch) };
+    AdjustWindowRect(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE);
+    RECT mr;
+    GetWindowRect(hMain, &mr);
+    int x = mr.left + ((mr.right - mr.left) - (r.right - r.left)) / 2, y = mr.top + 30;
+    {   /* inside the work area (a small screen) */
+        RECT wa;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        int ww = r.right - r.left, wh = r.bottom - r.top;
+        if (x + ww > wa.right) x = wa.right - ww;
+        if (y + wh > wa.bottom) y = wa.bottom - wh;
+        if (x < wa.left) x = wa.left;
+        if (y < wa.top) y = wa.top;
+    }
+    hMore = CreateWindowExW(WS_EX_DLGMODALFRAME, L"F4UHDMore", T(L"其它調整", L"Other tweaks"), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, r.right - r.left, r.bottom - r.top, hMain, NULL, GetModuleHandleW(NULL), NULL);
+    more_child(L"STATIC", T(L"地圖線的粗度（遊戲內按 HOME 鍵開啟的地圖線條）。數字 1 代表 OEM 原本的粗度（一個原始像素寬）；1.2、1.5 是比 OEM 粗 20%、50% 的實線，在放大的畫面裡比較看得清楚。選一個，按下去就寫入 options.txt，重新啟動遊戲後生效。",
+                            L"Thickness of the map lines (the lines of the in-game map opened with the HOME key). 1 means the OEM thickness (one original pixel wide); 1.2 and 1.5 are solid lines 20 and 50 percent thicker than the OEM, easier to see in the enlarged picture. Pick one: it is written to options.txt at once and applies after the game is restarted."), 0, 16, 12, cw - 32, 78, 0);
+    hMoreCur = more_child(L"STATIC", L"", 0, 16, 92, cw - 32, 36, 0);
+    for (int i = 0; i < 3; i++) hMoreB[i] = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16 + i * 166, 130, 156, 34, ID_M_B0 + i);
+    more_child(L"STATIC", T(L"系統游標：用 Windows 的游標顯示遊戲的滑鼠游標，游標會即時跟著滑鼠移動。開啟是為了提升速度（預設開啟）。如果遇到游標顯示問題，可以嘗試關閉。",
+                            L"System cursor: the game's mouse cursor is shown as a Windows cursor, which follows the mouse at once. It is on to make the cursor faster (on by default). If you run into a cursor display problem, try switching it off."), 0, 16, 182, cw - 32, 62, 0);
+    hMoreScCur = more_child(L"STATIC", L"", 0, 16, 246, cw - 32, 20, 0);
+    hMoreScBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 270, 250, 34, ID_M_SC);
+    more_child(L"STATIC", T(L"游標殘影：遊戲原本會在游標後面留下一串淡出的影子，看起來像游標跟不上滑鼠。預設關閉；想要原本的殘影效果可以開啟。",
+                            L"Cursor trail: the game used to leave a trail of fading shadows behind the cursor, which looks as if the cursor lags behind the mouse. It is off by default; switch it on if you want the original trail."), 0, 16, 328, cw - 32, 62, 0);
+    hMoreTrCur = more_child(L"STATIC", L"", 0, 16, 392, cw - 32, 20, 0);
+    hMoreTrBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 416, 250, 34, ID_M_TR);
+    hMoreOut = more_child(L"STATIC", L"", 0, 16, 470, cw - 32, 70, 0);
+    more_child(L"BUTTON", T(L"關閉", L"Close"), BS_DEFPUSHBUTTON | WS_TABSTOP, cw - 16 - 96, ch - 16 - 32, 96, 32, ID_M_CLOSE);
+    more_show();
+    more_done = 0;
+    EnableWindow(hMain, FALSE);
+    MSG msg;
+    while (!more_done && GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (!IsDialogMessageW(hMore, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    }
+    EnableWindow(hMain, TRUE);
+    DestroyWindow(hMore);
+    hMore = NULL;
+    SetForegroundWindow(hMain);
+}
+
 static wchar_t rtext[3][420];
 static void apply_language(void) {
     if (hAboutWin) DestroyWindow(hAboutWin);   /* it is opened again in the new language */
-    SetWindowTextW(hAbout, T(L"這是什麼？說明與圖解", L"What is this? Explanation and diagram"));
+    SetWindowTextW(hAbout, T(L"這是什麼？說明與圖解", L"What is this? Diagram"));
     SetWindowTextW(hNews, T(L"最新版本新功能", L"What's new"));
+    SetWindowTextW(hTuneBtn, T(L"FPS優化", L"FPS tuning"));
+    SetWindowTextW(hMoreBtn, T(L"其它調整", L"Other tweaks"));
     if (hNewsWin) DestroyWindow(hNewsWin);
     wchar_t title[200];
     swprintf(title, 200, T(L"F4U AI HD 畫質安裝程式%ls", L"F4U AI HD setup%ls"), is_elevated() ? T(L" － 系統管理員", L" - administrator") : L"");
@@ -2180,18 +2740,18 @@ static void apply_language(void) {
     update_screen_ui();
     SetWindowTextW(hStep2, T(L"步驟 2：選擇畫質倍數。HD 畫面是 800×600 的遊戲畫面乘上倍數，螢幕（或遊戲視窗）的高度愈接近，畫面愈清楚；倍數太大只會變慢。建議的已先選好，你可以改選：",
                              L"Step 2: choose the scale. The HD picture is the 800x600 game picture times the scale; it is sharpest when its height is close to the height of your screen (or game window). A larger scale only makes it slower. The recommended one is preselected; you may change it:"));
-    swprintf(rtext[0], 420, T(L"A　x18（1.8 倍，畫面 1440×1080）　適合螢幕高度 1080 以下：筆電、1366×768、1600×900、1920×1080（全螢幕）。電腦要求最低。檔案 %.1f GB。",
-                              L"A  x18 (1.8x, picture 1440x1080)  for screens up to 1080 lines: laptops, 1366x768, 1600x900, 1920x1080 (full screen). Lowest PC demand. Files %.1f GB."), SIZE_GB[0]);
-    swprintf(rtext[1], 420, T(L"B　x24（2.4 倍，畫面 1920×1440）　適合 2560×1440（QHD）或 2560×1600，也適合想在 1920×1080 看更細緻的人。需要中階以上顯示卡。檔案 %.1f GB。",
-                              L"B  x24 (2.4x, picture 1920x1440)  for 2560x1440 (QHD) or 2560x1600, or for 1920x1080 if you want finer detail. Needs a mid-range graphics card or better. Files %.1f GB."), SIZE_GB[1]);
-    swprintf(rtext[2], 420, T(L"C　x36（3.6 倍，畫面 2880×2160）　適合 3840×2160（4K）。需要高階電腦與顯示卡，硬碟要有 %.0f GB 以上。",
-                              L"C  x36 (3.6x, picture 2880x2160)  for 3840x2160 (4K). Needs a high-end PC and graphics card and %.0f GB or more of disk."), SIZE_GB[2] + 0.5);
+    swprintf(rtext[0], 420, T(L"A　x18（1.8 倍，畫面 1440×1080）　適合螢幕高度 1080 以下：筆電、1366×768、1600×900、1920×1080（全螢幕）。電腦要求最低。解壓縮後 %.1f GB，需下載約 %.1f GB。",
+                              L"A  x18 (1.8x, picture 1440x1080)  for screens up to 1080 lines: laptops, 1366x768, 1600x900, 1920x1080 (full screen). Lowest PC demand. Unpacked %.1f GB, download about %.1f GB."), SIZE_GB[0], DL_GB[0]);
+    swprintf(rtext[1], 420, T(L"B　x24（2.4 倍，畫面 1920×1440）　適合 2560×1440（QHD）或 2560×1600，也適合想在 1920×1080 看更細緻的人。需要中階以上顯示卡。解壓縮後 %.1f GB，需下載約 %.1f GB。",
+                              L"B  x24 (2.4x, picture 1920x1440)  for 2560x1440 (QHD) or 2560x1600, or for 1920x1080 if you want finer detail. Needs a mid-range graphics card or better. Unpacked %.1f GB, download about %.1f GB."), SIZE_GB[1], DL_GB[1]);
+    swprintf(rtext[2], 420, T(L"C　x36（3.6 倍，畫面 2880×2160）　適合 3840×2160（4K）。需要高階電腦與顯示卡。解壓縮後 %.1f GB（硬碟要有 %.0f GB 以上），需下載約 %.1f GB。",
+                              L"C  x36 (3.6x, picture 2880x2160)  for 3840x2160 (4K). Needs a high-end PC and graphics card. Unpacked %.1f GB (keep %.0f GB or more of disk free), download about %.1f GB."), SIZE_GB[2], SIZE_GB[2] + 0.5, DL_GB[2]);
     for (int i = 0; i < 3; i++) SetWindowTextW(hRadio[i], rtext[i]);
     SetWindowTextW(hStep3, T(L"步驟 3：遊戲資料夾（有 F4U.bin 的那個），可以輸入、瀏覽或直接拖進來：", L"Step 3: the game folder (the one with F4U.bin): type, browse or drop it here:"));
     SetWindowTextW(hBrowse, T(L"瀏覽…", L"Browse..."));
     SetWindowTextW(hRemove, T(L"移除", L"Remove"));
     SetWindowTextW(hVerify, T(L"檢查檔案", L"Verify files"));
-    SetWindowTextW(hCheck, T(L"檢查更新（網路）", L"Check for updates (online)"));
+    SetWindowTextW(hCheck, T(L"查詢新版本（上網）", L"Find new version (online)"));
     update_buttons_text();
     update_status();
 }
@@ -2226,6 +2786,8 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         case ID_PREVIEW: open_preview(); break;
         case ID_ABOUT: open_about(); break;
         case ID_NEWS: open_news(); break;
+        case ID_TUNE: if (!busy) open_tuning(); break;
+        case ID_MORE: if (!busy) open_more_window(); break;
         case ID_LANG:
             if (HIWORD(wp) == CBN_SELCHANGE) {
                 zh = SendMessageW(hLang, CB_GETCURSEL, 0, 0) == 0;
@@ -2315,6 +2877,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
         else if (!_wcsicmp(argv[i], L"/quit")) auto_quit = 1;
         else if (!_wcsicmp(argv[i], L"/preview")) open_prev = 1;
         else if (!_wcsicmp(argv[i], L"/about")) open_abt = 1;
+        else if (!_wcsicmp(argv[i], L"/more")) open_more = 1;
+        else if (!_wcsicmp(argv[i], L"/tuning")) open_tune = 1;
+        else if (!_wcsicmp(argv[i], L"/tuning:analyse")) open_tune = 2;
         else if (!_wcsicmp(argv[i], L"/noupdate")) no_update = 1;
         else if (!_wcsicmp(argv[i], L"/updated")) was_updated = 1;
         else if (!_wcsnicmp(argv[i], L"/scale:", 7)) force_scale = _wtoi(argv[i] + 7);
@@ -2390,8 +2955,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
     SendMessageW(hLang, CB_ADDSTRING, 0, (LPARAM)L"English");
     SendMessageW(hLang, CB_SETCURSEL, zh ? 0 : 1, 0);
     hPreview = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 466, 42, 120, 28, ID_PREVIEW);
-    hAbout = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 14, 76, 400, 28, ID_ABOUT);
-    hNews = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 422, 76, 164, 28, ID_NEWS);
+    hAbout = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 14, 76, 214, 28, ID_ABOUT);
+    hTuneBtn = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 234, 76, 100, 28, ID_TUNE);
+    hMoreBtn = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 340, 76, 100, 28, ID_MORE);
+    hNews = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 446, 76, 140, 28, ID_NEWS);
     hScreen = mk(L"STATIC", L"", SS_NOPREFIX, 14, 78 + 34, 572, 20 + 28, ID_SCREEN);
     hStep2 = mk(L"STATIC", L"", 0, 14, 102 + dy, 572, 52, ID_HOW);
     for (int i = 0; i < 3; i++) hRadio[i] = mk(L"BUTTON", L"", BS_AUTORADIOBUTTON | BS_MULTILINE | WS_TABSTOP | (i == 0 ? WS_GROUP : 0), 24, 158 + dy + i * 48, 562, 44, ID_RA + i);
@@ -2453,6 +3020,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
     ShowWindow(hMain, show);
     if (open_prev) PostMessageW(hMain, WM_COMMAND, MAKEWPARAM(ID_PREVIEW, BN_CLICKED), 0);
     if (open_abt) PostMessageW(hMain, WM_COMMAND, MAKEWPARAM(ID_ABOUT, BN_CLICKED), 0);
+    if (open_tune) PostMessageW(hMain, WM_COMMAND, MAKEWPARAM(ID_TUNE, BN_CLICKED), 0);
+    if (open_more) PostMessageW(hMain, WM_COMMAND, MAKEWPARAM(ID_MORE, BN_CLICKED), 0);
     if (!auto_action && !no_update && baseurl[0]) PostMessageW(hMain, WM_STARTCHECK, 0, 0);
     if (auto_action) PostMessageW(hMain, WM_AUTO, 0, 0);
     update_buttons_text();   /* the text of the install button (download or copy) */
