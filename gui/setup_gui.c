@@ -38,7 +38,7 @@ enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID
 #define WM_STARTCHECK (WM_APP + 5)
 /* The build number of this installer: the release has F4U_HD_installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
 #ifndef INSTALLER_BUILD
-#define INSTALLER_BUILD 11
+#define INSTALLER_BUILD 12
 #endif
 #define MAXFILES 64
 
@@ -2556,8 +2556,8 @@ static void open_tuning(void) {
 /* ---- the "Other tweaks" window (user requests 2026-12-03): (1) the thickness of the in-game map lines (HOME key): 1 / 1.2 / 1.5 = map_line_width 100 / 120 / 150 (the hook draws solid lines, 120 by default);
    (2) the system cursor on / off (options.txt system_cursor, on by default); (3) the OEM cursor trail on / off (options.txt pointer_trail, off by default). Every click writes options.txt at once; the player
    restarts the game. ---- */
-enum { ID_M_B0 = 401, ID_M_B1, ID_M_B2, ID_M_SC, ID_M_TR, ID_M_LS, ID_M_CLOSE };
-static HWND hMore, hMoreCur, hMoreOut, hMoreB[3], hMoreScCur, hMoreScBtn, hMoreTrCur, hMoreTrBtn, hMoreLsCur, hMoreLsBtn, hMoreT[4];
+enum { ID_M_B0 = 401, ID_M_B1, ID_M_B2, ID_M_SC, ID_M_TR, ID_M_LS, ID_M_SL, ID_M_CLOSE };
+static HWND hMore, hMoreCur, hMoreOut, hMoreB[3], hMoreScCur, hMoreScBtn, hMoreTrCur, hMoreTrBtn, hMoreLsCur, hMoreLsBtn, hMoreT[4], hMoreSl, hMoreSlVal, hMoreSlLbl, hMoreWarn;
 static int more_done, more_content_px, more_scroll_pos, more_wa_limit;   /* more_wa_limit: test aid /morewa:N, pretends the work area is N pixels high */
 static const int more_val[3] = { 100, 120, 150 };
 
@@ -2591,10 +2591,36 @@ static int more_flag(const char *key, int def) {
     return v;
 }
 
-static void more_fmt(int w, wchar_t *out, int n) {   /* 100 -> 1, 120 -> 1.2, 135 -> 1.35 */
-    if (w % 100 == 0) swprintf(out, n, L"%d", w / 100);
-    else if (w % 10 == 0) swprintf(out, n, L"%d.%d", w / 100, (w % 100) / 10);
+static void more_fmt(int w, wchar_t *out, int n) {   /* 100 -> 1.0, 120 -> 1.2, 135 -> 1.35 */
+    if (w % 10 == 0) swprintf(out, n, L"%d.%d", w / 100, (w % 100) / 10);
     else swprintf(out, n, L"%d.%02d", w / 100, w % 100);
+}
+
+/* a button as wide as its text (plus a margin); x is its new left edge in pixels, the top and the height stay (the window may be scrolled); returns the right edge */
+static int more_fit(HWND b, int x) {
+    wchar_t t[160];
+    SIZE sz;
+    RECT r;
+    GetWindowTextW(b, t, 160);
+    HDC dc = GetDC(b);
+    HGDIOBJ old = SelectObject(dc, hFont);
+    GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
+    SelectObject(dc, old);
+    ReleaseDC(b, dc);
+    GetWindowRect(b, &r);
+    POINT pt = { r.left, r.top };
+    ScreenToClient(hMore, &pt);
+    int w = sz.cx + S(36);
+    SetWindowPos(b, NULL, x, pt.y, w, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    return x + w;
+}
+
+/* the value text next to the slider and the red warning above 1.5 */
+static void more_sl_update(int pos) {
+    wchar_t f[16];
+    more_fmt(pos * 10, f, 16);
+    SetWindowTextW(hMoreSlVal, f);
+    SetWindowTextW(hMoreWarn, pos > 15 ? T(L"粗度超過 1.5：線條愈粗，繪製時需要用更多運算資源，可能讓遊戲變慢。", L"Thickness above 1.5: the thicker the lines, the more computing power is needed to draw them, which may slow the game down.") : L"");
 }
 
 static void more_show(void) {
@@ -2609,6 +2635,15 @@ static void more_show(void) {
         swprintf(b, 48, L"%ls%ls%ls", cur == more_val[i] ? L"\x25cf " : L"", f, i == 0 ? T(L"（OEM 原樣）", L" (OEM)") : L"");
         SetWindowTextW(hMoreB[i], b);
     }
+    {
+        int x = S(16);
+        for (int i = 0; i < 3; i++) x = more_fit(hMoreB[i], x) + S(10);
+        int pos = cur < 0 ? 12 : (cur + 5) / 10;
+        if (pos < 10) pos = 10;
+        if (pos > 30) pos = 30;
+        SendMessageW(hMoreSl, TBM_SETPOS, TRUE, pos);
+        more_sl_update(pos);
+    }
     int sc = more_flag("system_cursor", 1), tr = more_flag("pointer_trail", 0);
     SetWindowTextW(hMoreScCur, sc ? T(L"目前設定：開啟（預設）", L"Current setting: on (default)") : T(L"目前設定：關閉", L"Current setting: off"));
     SetWindowTextW(hMoreScBtn, sc ? T(L"改為關閉系統游標", L"Switch the system cursor off") : T(L"改為開啟系統游標", L"Switch the system cursor on"));
@@ -2617,6 +2652,9 @@ static void more_show(void) {
     int ls = more_flag("light_smooth", 1);
     SetWindowTextW(hMoreLsCur, ls ? T(L"目前設定：開啟（預設）", L"Current setting: on (default)") : T(L"目前設定：關閉", L"Current setting: off"));
     SetWindowTextW(hMoreLsBtn, ls ? T(L"改為關閉地面光照平滑", L"Switch ground light smoothing off") : T(L"改為開啟地面光照平滑", L"Switch ground light smoothing on"));
+    more_fit(hMoreScBtn, S(16));
+    more_fit(hMoreTrBtn, S(16));
+    more_fit(hMoreLsBtn, S(16));
 }
 
 /* writes one line of options.txt; false (with the message shown) when AI HD is not installed here or the file is locked */
@@ -2633,20 +2671,29 @@ static int more_write(const char *key, int value, const char *key2, int value2) 
 static void more_pick(int i) {
     wchar_t msg[400];
     if (!more_write("map_line_solid", 1, "map_line_width", more_val[i])) return;
-    swprintf(msg, 400, T(L"已寫入 options.txt：map_line_solid=1、map_line_width=%d。重新啟動遊戲後才會生效。", L"Written to options.txt: map_line_solid=1, map_line_width=%d. The game must be restarted for it to apply."), more_val[i]);
+    swprintf(msg, 400, T(L"地圖線粗度：已寫入 options.txt：map_line_solid=1、map_line_width=%d。重新啟動遊戲後才會生效。", L"Map line thickness: written to options.txt: map_line_solid=1, map_line_width=%d. The game must be restarted for it to apply."), more_val[i]);
     SetWindowTextW(hMoreOut, msg);
     more_show();
-    logline(T(L"其他調整：options.txt 寫入 map_line_solid=1、map_line_width=%d。", L"Other tweaks: options.txt written with map_line_solid=1, map_line_width=%d."), more_val[i]);
+    logline(T(L"地圖線粗度：options.txt 寫入 map_line_solid=1、map_line_width=%d。", L"Map line thickness: options.txt written with map_line_solid=1, map_line_width=%d."), more_val[i]);
+}
+
+static void more_apply_width(int w) {
+    wchar_t msg[400];
+    if (!more_write("map_line_solid", 1, "map_line_width", w)) { more_show(); return; }
+    swprintf(msg, 400, T(L"地圖線粗度：已寫入 options.txt：map_line_solid=1、map_line_width=%d。重新啟動遊戲後才會生效。", L"Map line thickness: written to options.txt: map_line_solid=1, map_line_width=%d. The game must be restarted for it to apply."), w);
+    SetWindowTextW(hMoreOut, msg);
+    more_show();
+    logline(T(L"地圖線粗度：options.txt 寫入 map_line_solid=1、map_line_width=%d。", L"Map line thickness: options.txt written with map_line_solid=1, map_line_width=%d."), w);
 }
 
 static void more_toggle(const char *key, int def, const wchar_t *what) {
     wchar_t msg[400];
     int nv = !more_flag(key, def);
     if (!more_write(key, nv, NULL, 0)) return;
-    swprintf(msg, 400, T(L"已寫入 options.txt：%hs=%d（%ls%ls）。重新啟動遊戲後才會生效。", L"Written to options.txt: %hs=%d (%ls %ls). The game must be restarted for it to apply."), key, nv, what, nv ? T(L"開啟", L"on") : T(L"關閉", L"off"));
+    swprintf(msg, 400, T(L"%ls：已寫入 options.txt：%hs=%d（%ls）。重新啟動遊戲後才會生效。", L"%ls: written to options.txt: %hs=%d (%ls). The game must be restarted for it to apply."), what, key, nv, nv ? T(L"開啟", L"on") : T(L"關閉", L"off"));
     SetWindowTextW(hMoreOut, msg);
     more_show();
-    logline(T(L"其他調整：options.txt 寫入 %hs=%d。", L"Other tweaks: options.txt written with %hs=%d."), key, nv);
+    logline(T(L"%ls：options.txt 寫入 %hs=%d。", L"%ls: options.txt written with %hs=%d."), what, key, nv);
 }
 
 static void more_scrollto(int np) {   /* the window scrolls when the screen is too small for the whole content */
@@ -2683,6 +2730,20 @@ static LRESULT CALLBACK more_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         more_scrollto(np);
         return 0;
     }
+    case WM_HSCROLL:
+        if ((HWND)lp == hMoreSl) {
+            int pos = (int)SendMessageW(hMoreSl, TBM_GETPOS, 0, 0);
+            more_sl_update(pos);
+            if (LOWORD(wp) == TB_ENDTRACK) more_apply_width(pos * 10);   /* released (mouse or key): written once */
+        }
+        return 0;
+    case WM_CTLCOLORSTATIC:
+        if ((HWND)lp == hMoreWarn) {
+            SetTextColor((HDC)wp, RGB(200, 0, 0));
+            SetBkMode((HDC)wp, TRANSPARENT);
+            return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
+        }
+        break;
     case WM_MOUSEWHEEL:
         more_scrollto(more_scroll_pos - (int)((short)HIWORD(wp)) * S(60) / 120);
         return 0;
@@ -2719,7 +2780,7 @@ static void open_more_window(void) {
         RegisterClassW(&wc);
         registered = 1;
     }
-    const int cw = 520, ch = 790;
+    const int cw = 520, ch = 896;
     RECT wa;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     if (more_wa_limit > 0) wa.bottom = wa.top + more_wa_limit;
@@ -2752,29 +2813,36 @@ static void open_more_window(void) {
         SetScrollInfo(hMore, SB_VERT, &si, TRUE);
     }
     hMoreT[0] = more_child(L"STATIC", T(L"地圖線的粗度", L"Thickness of the map lines"), 0, 16, 12, cw - 32, 20, 0);
-    more_child(L"STATIC", T(L"遊戲內按 HOME 鍵開啟的地圖線條。數字 1 代表 OEM 原本的粗度（一個原始像素寬）；1.2、1.5 是比 OEM 粗 20%、50% 的實線，在放大的畫面裡比較看得清楚。選一個，按下去就寫入 options.txt，重新啟動遊戲後生效。",
-                            L"The lines of the in-game map opened with the HOME key. 1 means the OEM thickness (one original pixel wide); 1.2 and 1.5 are solid lines 20 and 50 percent thicker than the OEM, easier to see in the enlarged picture. Pick one: it is written to options.txt at once and applies after the game is restarted."), 0, 16, 32, cw - 32, 78, 0);
-    hMoreCur = more_child(L"STATIC", L"", 0, 16, 112, cw - 32, 36, 0);
-    for (int i = 0; i < 3; i++) hMoreB[i] = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16 + i * 166, 150, 156, 34, ID_M_B0 + i);
-    more_child(L"STATIC", L"", SS_ETCHEDHORZ, 16, 194, cw - 32, 2, 0);
-    hMoreT[1] = more_child(L"STATIC", T(L"系統游標", L"System cursor"), 0, 16, 204, cw - 32, 20, 0);
+    more_child(L"STATIC", T(L"遊戲內按 HOME 鍵開啟的地圖線條。數字 1 代表 OEM 原本的粗度（一個原始像素寬）；1.2、1.5 是比 OEM 粗 20%、50% 的實線，在放大的畫面裡比較看得清楚。也可以用下面的滑桿自己選 1.0 到 3.0（每格 0.1）。選好後，按下按鈕或放開滑桿就寫入 options.txt，重新啟動遊戲後生效。",
+                            L"The lines of the in-game map opened with the HOME key. 1 means the OEM thickness (one original pixel wide); 1.2 and 1.5 are solid lines 20 and 50 percent thicker than the OEM, easier to see in the enlarged picture. You can also pick any value from 1.0 to 3.0 (steps of 0.1) with the slider below. The value is written to options.txt as soon as you press a button or release the slider, and applies after the game is restarted."), 0, 16, 32, cw - 32, 100, 0);
+    hMoreCur = more_child(L"STATIC", L"", 0, 16, 134, cw - 32, 36, 0);
+    for (int i = 0; i < 3; i++) hMoreB[i] = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16 + i * 120, 172, 110, 34, ID_M_B0 + i);
+    hMoreSlLbl = more_child(L"STATIC", T(L"自選粗度 1.0-3.0", L"Custom 1.0 - 3.0"), 0, 16, 224, 130, 20, 0);
+    hMoreSl = more_child(L"msctls_trackbar32", L"", TBS_HORZ | TBS_AUTOTICKS | WS_TABSTOP, 150, 216, cw - 32 - 134 - 52, 34, ID_M_SL);
+    SendMessageW(hMoreSl, TBM_SETRANGE, TRUE, MAKELONG(10, 30));
+    SendMessageW(hMoreSl, TBM_SETTICFREQ, 1, 0);
+    SendMessageW(hMoreSl, TBM_SETPAGESIZE, 0, 1);
+    hMoreSlVal = more_child(L"STATIC", L"", SS_RIGHT, cw - 16 - 44, 224, 44, 20, 0);
+    hMoreWarn = more_child(L"STATIC", L"", 0, 16, 256, cw - 32, 36, 0);
+    more_child(L"STATIC", L"", SS_ETCHEDHORZ, 16, 300, cw - 32, 2, 0);
+    hMoreT[1] = more_child(L"STATIC", T(L"系統游標", L"System cursor"), 0, 16, 310, cw - 32, 20, 0);
     more_child(L"STATIC", T(L"用 Windows 的游標顯示遊戲的滑鼠游標，游標會即時跟著滑鼠移動。開啟是為了提升速度（預設開啟）。如果遇到游標顯示問題，可以嘗試關閉。",
-                            L"The game's mouse cursor is shown as a Windows cursor, which follows the mouse at once. It is on to make the cursor faster (on by default). If you run into a cursor display problem, try switching it off."), 0, 16, 224, cw - 32, 62, 0);
-    hMoreScCur = more_child(L"STATIC", L"", 0, 16, 288, cw - 32, 20, 0);
-    hMoreScBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 312, 250, 34, ID_M_SC);
-    more_child(L"STATIC", L"", SS_ETCHEDHORZ, 16, 356, cw - 32, 2, 0);
-    hMoreT[2] = more_child(L"STATIC", T(L"游標殘影", L"Cursor trail"), 0, 16, 366, cw - 32, 20, 0);
+                            L"The game's mouse cursor is shown as a Windows cursor, which follows the mouse at once. It is on to make the cursor faster (on by default). If you run into a cursor display problem, try switching it off."), 0, 16, 330, cw - 32, 62, 0);
+    hMoreScCur = more_child(L"STATIC", L"", 0, 16, 394, cw - 32, 20, 0);
+    hMoreScBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 418, 250, 34, ID_M_SC);
+    more_child(L"STATIC", L"", SS_ETCHEDHORZ, 16, 462, cw - 32, 2, 0);
+    hMoreT[2] = more_child(L"STATIC", T(L"游標殘影", L"Cursor trail"), 0, 16, 472, cw - 32, 20, 0);
     more_child(L"STATIC", T(L"遊戲原本會在游標後面留下一串淡出的影子，看起來像游標跟不上滑鼠。預設關閉；想要原本的殘影效果可以開啟。",
-                            L"The game used to leave a trail of fading shadows behind the cursor, which looks as if the cursor lags behind the mouse. It is off by default; switch it on if you want the original trail."), 0, 16, 386, cw - 32, 62, 0);
-    hMoreTrCur = more_child(L"STATIC", L"", 0, 16, 450, cw - 32, 20, 0);
-    hMoreTrBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 474, 250, 34, ID_M_TR);
-    more_child(L"STATIC", L"", SS_ETCHEDHORZ, 16, 518, cw - 32, 2, 0);
-    hMoreT[3] = more_child(L"STATIC", T(L"地面光照平滑", L"Ground light smoothing"), 0, 16, 528, cw - 32, 20, 0);
+                            L"The game used to leave a trail of fading shadows behind the cursor, which looks as if the cursor lags behind the mouse. It is off by default; switch it on if you want the original trail."), 0, 16, 492, cw - 32, 62, 0);
+    hMoreTrCur = more_child(L"STATIC", L"", 0, 16, 556, cw - 32, 20, 0);
+    hMoreTrBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 580, 250, 34, ID_M_TR);
+    more_child(L"STATIC", L"", SS_ETCHEDHORZ, 16, 624, cw - 32, 2, 0);
+    hMoreT[3] = more_child(L"STATIC", T(L"地面光照平滑", L"Ground light smoothing"), 0, 16, 634, cw - 32, 20, 0);
     more_child(L"STATIC", T(L"夜晚走動時，角色周圍亮區邊緣的亮度，會在約 0.25 秒內漸變，不再一下子跳一格。預設開啟；效果很細微，如果你覺得地面光照看起來不自然，可以關閉。",
-                            L"At night, while you walk, the brightness at the edge of the lit area around the character changes within about 0.25 seconds instead of jumping one step. It is on by default and the effect is subtle; switch it off if the ground light looks unnatural to you."), 0, 16, 548, cw - 32, 62, 0);
-    hMoreLsCur = more_child(L"STATIC", L"", 0, 16, 612, cw - 32, 20, 0);
-    hMoreLsBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 636, 250, 34, ID_M_LS);
-    hMoreOut = more_child(L"STATIC", L"", 0, 16, 684, cw - 32, 50, 0);
+                            L"At night, while you walk, the brightness at the edge of the lit area around the character changes within about 0.25 seconds instead of jumping one step. It is on by default and the effect is subtle; switch it off if the ground light looks unnatural to you."), 0, 16, 654, cw - 32, 62, 0);
+    hMoreLsCur = more_child(L"STATIC", L"", 0, 16, 718, cw - 32, 20, 0);
+    hMoreLsBtn = more_child(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 16, 742, 250, 34, ID_M_LS);
+    hMoreOut = more_child(L"STATIC", L"", 0, 16, 790, cw - 32, 50, 0);
     for (int i = 0; i < 4; i++) SendMessageW(hMoreT[i], WM_SETFONT, (WPARAM)hBold, TRUE);
     more_child(L"BUTTON", T(L"關閉", L"Close"), BS_DEFPUSHBUTTON | WS_TABSTOP, cw - 16 - 96, ch - 16 - 32, 96, 32, ID_M_CLOSE);
     more_show();
@@ -2979,7 +3047,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
     scr_pct = dpi * 100 / 96;
     recommended = recommend(scr_h);
     CoInitialize(NULL);
-    INITCOMMONCONTROLSEX ic = { sizeof ic, ICC_PROGRESS_CLASS };
+    INITCOMMONCONTROLSEX ic = { sizeof ic, ICC_PROGRESS_CLASS | ICC_BAR_CLASSES };
     InitCommonControlsEx(&ic);
     GetModuleFileNameW(NULL, pkg, MAX_PATH);
     *wcsrchr(pkg, L'\\') = 0;
