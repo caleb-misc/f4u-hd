@@ -38,7 +38,7 @@ enum { ID_PATH = 101, ID_BROWSE, ID_INSTALL, ID_REMOVE, ID_VERIFY, ID_STATUS, ID
 #define WM_STARTCHECK (WM_APP + 5)
 /* The build number of this installer: the release has F4U_HD_installer.json with the newest build; a higher one is downloaded and replaces this program (self_update). Override with -DINSTALLER_BUILD=n for tests. */
 #ifndef INSTALLER_BUILD
-#define INSTALLER_BUILD 12
+#define INSTALLER_BUILD 13
 #endif
 #define MAXFILES 64
 
@@ -62,7 +62,7 @@ static const double SIZE_GB[3] = { 5.4, 9.6, 21.7 };   /* unpacked size per scal
 static const double DL_GB[3] = { 1.5, 2.6, 5.2 };       /* what is downloaded (compressed_bytes of the same files: 1.541 / 2.551 / 5.239 GB); change both when the data release changes */
 static int sidx(int sc) { for (int i = 0; i < 3; i++) if (SCALES[i] == sc) return i; return -1; }
 
-static HWND hMain, hPath, hBrowse, hInstall, hRemove, hVerify, hStatus, hBar, hLog, hScreen, hRadio[3], hLang, hPreview, hSupport, hStep2, hRec, hStep3, hCheck;
+static HWND hMain, hPath, hBrowse, hInstall, hRemove, hVerify, hStatus, hBar, hLog, hScreen, hRadio[3], hLang, hPreview, hSupport, hEndB, hEndR, hStep2, hRec, hStep3, hCheck;
 static HFONT hFont, hBold;
 static HWND hNotice, hHookBtn;   /* the red notice and the button "update the HD program" (shown only when the network has a newer hook than the installed one) */
 static HWND hAbout, hAboutWin, hAboutEdit;   /* the "what is this" button, its window and the text box in it */
@@ -2859,7 +2859,24 @@ static void open_more_window(void) {
 }
 
 static wchar_t rtext[3][420];
+static void end_line_layout(void) {   /* "In the game, press End" in bold, the rest of the sentence right behind it */
+    if (!hEndB || !hBold) return;
+    wchar_t t[120];
+    SIZE sz;
+    GetWindowTextW(hEndB, t, 120);
+    HDC dc = GetDC(hEndB);
+    HGDIOBJ old = SelectObject(dc, hBold);
+    GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
+    SelectObject(dc, old);
+    ReleaseDC(hEndB, dc);
+    MoveWindow(hEndB, S(14), S(76), sz.cx + S(2), S(20), TRUE);
+    MoveWindow(hEndR, S(14) + sz.cx + S(2), S(76), S(572) - sz.cx - S(2), S(20), TRUE);
+}
+
 static void apply_language(void) {
+    SetWindowTextW(hEndB, T(L"進遊戲後按 End 鍵", L"In the game, press End"));
+    SetWindowTextW(hEndR, T(L"，可以隨時開關 AI 放大（用來和原圖比較）。", L" to switch the AI upscale on / off and compare."));
+    end_line_layout();
     if (hAboutWin) DestroyWindow(hAboutWin);   /* it is opened again in the new language */
     SetWindowTextW(hAbout, T(L"這是什麼？說明與圖解", L"What is this? Diagram"));
     SetWindowTextW(hNews, T(L"最新版本新功能", L"What's new"));
@@ -2869,8 +2886,8 @@ static void apply_language(void) {
     wchar_t title[200];
     swprintf(title, 200, T(L"F4U AI HD 畫質安裝程式%ls", L"F4U AI HD setup%ls"), is_elevated() ? T(L" － 系統管理員", L" - administrator") : L"");
     SetWindowTextW(hMain, title);
-    SetWindowTextW(hSupport, T(L"適用於 OEM 原裝客戶端。使用 HD 畫質不會改變你原來啟動 C 服／P 服 Launcher 的方法，目前已經測試可以在 C 服、P 服運行。進遊戲後按 End 鍵，可以隨時開關 AI 放大（用來和原圖比較）。新增 FPS 顯示，30 為 OEM 遊戲最高支援的速度。",
-                               L"For the OEM original client. Using the HD picture does not change how you start the C or P server launcher; it has been tested on the C and P servers. In the game, press the End key to switch the AI upscale on and off (to compare with the original). New: an FPS display; 30 is the highest speed the OEM game supports."));
+    SetWindowTextW(hSupport, T(L"適用於 OEM 原裝客戶端。使用 HD 畫質不會改變你原來啟動 C 服／P 服 Launcher 的方法，目前已經測試可以在 C 服、P 服運行。新增 FPS 顯示，30 為 OEM 遊戲最高支援的速度。",
+                               L"For the OEM original client. Using the HD picture does not change how you start the C or P server launcher; it has been tested on the C and P servers. New: an FPS display; 30 is the highest speed the OEM game supports."));
     SetWindowTextW(hPreview, T(L"預覽效果…", L"Preview..."));
     update_screen_ui();
     SetWindowTextW(hStep2, T(L"步驟 2：選擇畫質倍數。HD 畫面是 800×600 的遊戲畫面乘上倍數，螢幕（或遊戲視窗）的高度愈接近，畫面愈清楚；倍數太大只會變慢。建議的已先選好，你可以改選：",
@@ -3080,47 +3097,55 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, LPWSTR cmd, int show) {
     wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1));   /* the icon in setup_gui.rc */
     if (!wc.hIcon) wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
     RegisterClassW(&wc);
-    const int dy = 28 + 34;   /* extra room: the two-line screen text (28) and the "what is this" button (34) */
-    const int dz = 40;   /* the notice row (red text + the hook button) between the status and the buttons */
-    RECT r = { 0, 0, S(600), S(648 + dy + dz) };
+    const int dy = 28 + 34 + 22;   /* extra room: the two-line screen text (28) and the "what is this" button (34) */
+    const int dz = 40;
+    const int s1 = 6, s2 = 16, s3 = 26, s4 = 54;   /* the separator lines between the steps add room: the later rows move down by these amounts */   /* the notice row (red text + the hook button) between the status and the buttons */
+    RECT r = { 0, 0, S(600), S(612 + dy + dz + s4) };
     AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
     hMain = CreateWindowExW(WS_EX_ACCEPTFILES, L"F4UHDSetup", L"F4U AI HD", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, hi, NULL);
     hSupport = mk(L"STATIC", L"", 0, 14, 8, 444, 66, ID_SUPPORT);
+    hEndB = mk(L"STATIC", L"", SS_NOPREFIX, 14, 76, 150, 20, 0);
+    hEndR = mk(L"STATIC", L"", SS_NOPREFIX, 164, 76, 422, 20, 0);
     hLang = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 466, 10, 120, 120, ID_LANG);
     SendMessageW(hLang, CB_ADDSTRING, 0, (LPARAM)L"繁體中文");
     SendMessageW(hLang, CB_ADDSTRING, 0, (LPARAM)L"English");
     SendMessageW(hLang, CB_SETCURSEL, zh ? 0 : 1, 0);
     hPreview = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 466, 42, 120, 28, ID_PREVIEW);
-    hAbout = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 14, 76, 214, 28, ID_ABOUT);
-    hTuneBtn = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 234, 76, 100, 28, ID_TUNE);
-    hMoreBtn = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 340, 76, 100, 28, ID_MORE);
-    hNews = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 446, 76, 140, 28, ID_NEWS);
-    hScreen = mk(L"STATIC", L"", SS_NOPREFIX, 14, 78 + 34, 572, 20 + 28, ID_SCREEN);
-    hStep2 = mk(L"STATIC", L"", 0, 14, 102 + dy, 572, 52, ID_HOW);
-    for (int i = 0; i < 3; i++) hRadio[i] = mk(L"BUTTON", L"", BS_AUTORADIOBUTTON | BS_MULTILINE | WS_TABSTOP | (i == 0 ? WS_GROUP : 0), 24, 158 + dy + i * 48, 562, 44, ID_RA + i);
-    hRec = mk(L"STATIC", L"", SS_NOPREFIX, 14, 306 + dy, 572, 20, 0);
-    hStep3 = mk(L"STATIC", L"", 0, 14, 334 + dy, 572, 20, 0);
-    hPath = mk(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 14, 358 + dy, 470, 26, ID_PATH);
-    hBrowse = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 494, 357 + dy, 92, 28, ID_BROWSE);
-    hStatus = mk(L"STATIC", L"", 0, 14, 392 + dy, 572, 66, ID_STATUS);
-    hNotice = mk(L"STATIC", L"", 0, 14, 462 + dy, 400, 36, 0);
-    hHookBtn = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 422, 464 + dy, 164, 32, ID_HOOKUP);
+    hAbout = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 14, 98, 214, 28, ID_ABOUT);
+    hTuneBtn = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 234, 98, 100, 28, ID_TUNE);
+    hMoreBtn = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 340, 98, 100, 28, ID_MORE);
+    hNews = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 446, 98, 140, 28, ID_NEWS);
+    hScreen = mk(L"STATIC", L"", SS_NOPREFIX, 14, 100 + 34 + s1, 572, 20 + 28, ID_SCREEN);
+    hStep2 = mk(L"STATIC", L"", 0, 14, 102 + dy + s2, 572, 52, ID_HOW);
+    for (int i = 0; i < 3; i++) hRadio[i] = mk(L"BUTTON", L"", BS_AUTORADIOBUTTON | BS_MULTILINE | WS_TABSTOP | (i == 0 ? WS_GROUP : 0), 24, 158 + dy + s2 + i * 48, 562, 44, ID_RA + i);
+    hRec = mk(L"STATIC", L"", SS_NOPREFIX, 14, 306 + dy + s2, 572, 20, 0);
+    hStep3 = mk(L"STATIC", L"", 0, 14, 334 + dy + s3, 572, 20, 0);
+    hPath = mk(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 14, 358 + dy + s3, 470, 26, ID_PATH);
+    hBrowse = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 494, 357 + dy + s3, 92, 28, ID_BROWSE);
+    hStatus = mk(L"STATIC", L"", 0, 14, 392 + dy + s3, 572, 66, ID_STATUS);
+    hNotice = mk(L"STATIC", L"", 0, 14, 462 + dy + s3, 400, 54, 0);
+    hHookBtn = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 422, 464 + dy + s3, 164, 32, ID_HOOKUP);
     {   /* the notice is red and bold */
         LOGFONTW lf;
         GetObjectW(hFont, sizeof lf, &lf);
         lf.lfWeight = FW_BOLD;
         hBold = CreateFontIndirectW(&lf);
+        SendMessageW(hEndB, WM_SETFONT, (WPARAM)hBold, TRUE);
         SendMessageW(hNotice, WM_SETFONT, (WPARAM)hBold, TRUE);
     }
     ShowWindow(hNotice, SW_HIDE);
     ShowWindow(hHookBtn, SW_HIDE);
-    hInstall = mk(L"BUTTON", L"", BS_DEFPUSHBUTTON | WS_TABSTOP, 14, 464 + dy + dz, 170, 36, ID_INSTALL);
-    hRemove = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 192, 464 + dy + dz, 90, 36, ID_REMOVE);
-    hVerify = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 290, 464 + dy + dz, 120, 36, ID_VERIFY);
-    hCheck = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 418, 464 + dy + dz, 168, 36, ID_CHECK);
-    hBar = mk(PROGRESS_CLASSW, L"", 0, 14, 508 + dy + dz, 572, 18, ID_BAR);
+    hInstall = mk(L"BUTTON", L"", BS_DEFPUSHBUTTON | WS_TABSTOP, 14, 464 + dy + dz + s4, 170, 36, ID_INSTALL);
+    hRemove = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 192, 464 + dy + dz + s4, 90, 36, ID_REMOVE);
+    hVerify = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 290, 464 + dy + dz + s4, 120, 36, ID_VERIFY);
+    hCheck = mk(L"BUTTON", L"", BS_PUSHBUTTON | WS_TABSTOP, 418, 464 + dy + dz + s4, 168, 36, ID_CHECK);
+    mk(L"STATIC", L"", SS_ETCHEDHORZ, 14, 131, 572, 2, 0);                  /* between the header and step 1 */
+    mk(L"STATIC", L"", SS_ETCHEDHORZ, 14, 194, 572, 2, 0);                  /* step 1 | step 2 */
+    mk(L"STATIC", L"", SS_ETCHEDHORZ, 14, 335 + dy + s2, 572, 2, 0);        /* step 2 | step 3 */
+    mk(L"STATIC", L"", SS_ETCHEDHORZ, 14, 496 + dy + s4, 572, 2, 0);        /* step 3 | the action buttons */
+    hBar = mk(PROGRESS_CLASSW, L"", 0, 14, 508 + dy + dz + s4, 572, 18, ID_BAR);
     SendMessageW(hBar, PBM_SETRANGE32, 0, 1000);
-    hLog = mk(L"EDIT", L"", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 14, 534 + dy + dz, 572, 106, ID_LOG);
+    hLog = mk(L"EDIT", L"", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, 14, 534 + dy + dz + s4, 572, 70, ID_LOG);
     force_pick = force_scale != 0;
     read_screen();   /* the monitor the window opened on */
     {

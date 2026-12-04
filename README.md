@@ -9,7 +9,7 @@
 
 ## 安裝程式畫面（繁體中文）
 
-![F4U AI HD installer](docs/screenshot_main_b12_zh-TW.png)
+![F4U AI HD installer](docs/screenshot_main_b13_zh-TW.png)
 
 裝了多個倍率時，按「移除」會跳出這個視窗：保留目前使用的版本，並讓你勾選要移除哪些其他倍率。
 
@@ -17,7 +17,7 @@
 
 「其他調整」視窗：地圖線粗度（按鈕或 1.0 到 3.0 的滑桿，超過 1.5 會紅字提醒）、系統游標、游標殘影、地面光照平滑，每一項都說明用途並顯示目前設定；螢幕較小時視窗可以捲動。
 
-![其他調整視窗](docs/screenshot_tweaks_b12_zh-TW.png)
+![其他調整視窗](docs/screenshot_tweaks_b13_zh-TW.png)
 
 ## 授權與用途
 
